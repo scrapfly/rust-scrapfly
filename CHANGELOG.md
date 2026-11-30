@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-11-30)
 
 ### Breaking changes
 
@@ -11,10 +11,21 @@
   release with the `zstd` feature), `serde` 1.0.136, `serde_json` 1.0.50, `rmp-serde` 1.1.1, `serde_urlencoded`
   0.7.1, `thiserror` 1.0.23, `url` 2.2, `futures-util` 0.3.31, `sha2` 0.10.1.
   Migration: if you pin one of them lower, raise the pin.
+- `BrowserConfig` has two new public fields, `share_cdp: bool` and `network_policy: Option<NetworkPolicy>`.
+  Migration: a `BrowserConfig { .. }` literal adds `share_cdp: false, network_policy: None` or ends with
+  `..Default::default()`.
+
+### Added
+
+- `BrowserConfig::share_cdp`: join an existing named browser on a new tab.
+- `NetworkPolicy` and `BrowserConfig::network_policy`: allow or block domains (with their subdomains) and IP addresses
+  for the session. An allow rule blocks every host it does not match.
 
 ### Changed
 
 - The published crate holds the source, the README, the license and the changelog: no docs, examples or tests.
+- `extract` waits at least 165s and `crawl_artifact` at least 300s on a client the builder made; a longer `timeout` is
+  kept, and an injected `reqwest::Client` keeps its own.
 
 ## 0.7.0 (2026-11-15)
 
