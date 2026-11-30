@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Rust 1.83 or newer is required (`rust-version`): no resolution of the dependencies builds below 1.83 any more, since
+  the compression of `reqwest` pulls `compression-codecs`, which needs 1.83.
+  Migration: upgrade Rust to 1.83 or newer.
+- The lowest dependency versions allowed are ones the SDK builds with: `tokio` 1.24.2, `reqwest` 0.12.4 (its first
+  release with the `zstd` feature), `serde` 1.0.136, `serde_json` 1.0.50, `rmp-serde` 1.1.1, `serde_urlencoded`
+  0.7.1, `thiserror` 1.0.23, `url` 2.2, `futures-util` 0.3.31, `sha2` 0.10.1.
+  Migration: if you pin one of them lower, raise the pin.
+
+### Changed
+
+- The published crate holds the source, the README, the license and the changelog: no docs, examples or tests.
+
 ## 0.7.0 (2026-11-15)
 
 ### Breaking changes

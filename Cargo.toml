@@ -2,35 +2,36 @@
 name = "scrapfly-sdk"
 version = "0.7.1"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.83"
 description = "Async Rust client for the Scrapfly web scraping, screenshot, extraction and crawler APIs"
 license = "BSD-2-Clause"
 repository = "https://github.com/scrapfly/rust-scrapfly"
 homepage = "https://scrapfly.io"
 documentation = "https://docs.rs/scrapfly-sdk"
 readme = "README.md"
+include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 keywords = ["scraping", "scrapfly", "web", "crawler", "screenshot"]
 categories = ["api-bindings", "web-programming"]
 
 [dependencies]
-tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "zstd"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-rmp-serde = "1"
-serde_urlencoded = "0.7"
-thiserror = "1"
+tokio = { version = "1.24.2", features = ["rt", "macros", "sync", "time"] }
+reqwest = { version = "0.12.4", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "zstd"] }
+serde = { version = "1.0.136", features = ["derive"] }
+serde_json = "1.0.50"
+rmp-serde = "1.1.1"
+serde_urlencoded = "0.7.1"
+thiserror = "1.0.23"
 base64 = "0.22"
-url = "2"
-futures-util = "0.3"
+url = "2.2"
+futures-util = "0.3.31"
 bytes = "1"
-sha2 = "0.10"
+sha2 = "0.10.1"
 hex = "0.4"
 # CloudBrowserDownloads over a chromiumoxide Page (feature "chromiumoxide").
 chromiumoxide = { version = "0.7", optional = true, default-features = false, features = ["tokio-runtime"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full", "test-util"] }
+tokio = { version = "1.24.2", features = ["full", "test-util"] }
 
 [[example]]
 name = "scrape_basic"

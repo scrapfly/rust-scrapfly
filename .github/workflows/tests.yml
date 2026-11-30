@@ -1,0 +1,55 @@
+name: Tests
+
+# Offline: the live API tests skip without SCRAPFLY_KEY.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The rust-version of Cargo.toml and stable, each with the lowest release of every dependency Cargo.toml allows and
+  # with the newest that this Rust builds: a lower bound the SDK no longer builds on fails in a lowest job, a new
+  # release it breaks on in a highest job.
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ['1.83', 'stable']
+        dependencies: ['lowest', 'highest']
+    env:
+      # The newest releases whose rust-version this Rust meets; on stable, the newest.
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: ${{ matrix.rust == 'stable' && 'allow' || 'fallback' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Stable cargo resolves the newest releases (cargo 1.83 has no rust-version aware resolver), nightly cargo the
+      # lowest (-Z direct-minimal-versions is nightly only).
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - if: matrix.dependencies == 'lowest'
+        uses: dtolnay/rust-toolchain@nightly
+      - if: matrix.rust != 'stable'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - if: matrix.dependencies == 'lowest'
+        run: cargo +nightly update -Z direct-minimal-versions
+      - if: matrix.dependencies == 'highest'
+        run: cargo +stable update
+      - run: cargo +${{ matrix.rust }} test --all-features
+      - if: matrix.rust == 'stable' && matrix.dependencies == 'highest'
+        run: |
+          cargo +stable fmt --all -- --check
+          cargo +stable clippy --all-targets --all-features -- -D warnings

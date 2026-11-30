@@ -114,4 +114,4 @@ Python SDKs' `ScrapflyUnblockerError`.
 See `examples/unblocker.rs`, and `examples/` for screenshot, extraction, crawler
 lifecycle and concurrent scrape.
 
-MSRV: 1.75. See <https://scrapfly.io/docs> for the full API reference.
+MSRV: 1.83. See <https://scrapfly.io/docs> for the full API reference.

@@ -1,0 +1,11 @@
+# Left out of the archives GitHub builds of a commit or a tag: they hold the crate's source, Cargo.toml, Cargo.lock,
+# the README, the license and the changelog. crates.io takes the include list of Cargo.toml.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.internal-refs-allow export-ignore
+/Makefile export-ignore
+/docs export-ignore
+/examples export-ignore
+/scripts export-ignore
+/tests export-ignore
