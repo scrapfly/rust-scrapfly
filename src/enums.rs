@@ -273,6 +273,8 @@ pub enum Format {
     Text,
     /// Markdown.
     Markdown,
+    /// Compact accessibility tree outline.
+    Axtree,
     /// Cleaned/normalized HTML.
     CleanHtml,
     /// Raw HTML.
@@ -286,6 +288,7 @@ impl Format {
             Self::Json => "json",
             Self::Text => "text",
             Self::Markdown => "markdown",
+            Self::Axtree => "axtree",
             Self::CleanHtml => "clean_html",
             Self::Raw => "raw",
         }
@@ -380,6 +383,8 @@ pub enum CrawlerContentFormat {
     CleanHtml,
     /// Markdown.
     Markdown,
+    /// Compact accessibility tree outline.
+    Axtree,
     /// Plain text.
     Text,
     /// Structured JSON.
@@ -397,6 +402,7 @@ impl CrawlerContentFormat {
             Self::Html => "html",
             Self::CleanHtml => "clean_html",
             Self::Markdown => "markdown",
+            Self::Axtree => "axtree",
             Self::Text => "text",
             Self::Json => "json",
             Self::ExtractedData => "extracted_data",

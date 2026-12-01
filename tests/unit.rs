@@ -3243,3 +3243,23 @@ async fn batch_keeps_the_error_of_a_failed_enqueue() {
         other => panic!("not a scrape: {other:?}"),
     }
 }
+
+#[test]
+fn axtree_format_and_crawler_content_format() {
+    let scrape = ScrapeConfig::builder("https://web-scraping.dev/products")
+        .format(Format::Axtree)
+        .format_option(FormatOption::NoLinks)
+        .format_option(FormatOption::OnlyContent)
+        .build()
+        .expect("build scrape");
+    let params = scrape.to_query_pairs().expect("query pairs");
+    assert!(params.iter().any(|(k, v)| k == "format" && v == "axtree:no_links,only_content"));
+
+    let crawl = CrawlerConfig::builder("https://web-scraping.dev/products")
+        .content_format(CrawlerContentFormat::Axtree)
+        .build()
+        .expect("build crawl");
+    let raw = crawl.to_json_body().expect("json body");
+    let body: serde_json::Value = serde_json::from_slice(&raw).expect("parse json");
+    assert_eq!(body["content_formats"], serde_json::json!(["axtree"]));
+}

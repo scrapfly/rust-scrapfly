@@ -1932,7 +1932,8 @@ fn parse_multipart_related(
             continue;
         };
         let mut part_url = String::new();
-        let mut part_format = String::new();
+        let mut explicit_format = String::new();
+        let mut part_content_type = String::new();
         for line in headers_raw.split('\n') {
             let line = line.trim_end_matches('\r');
             if let Some(colon) = line.find(':') {
@@ -1940,7 +1941,8 @@ fn parse_multipart_related(
                 let value = line[colon + 1..].trim().to_string();
                 match name.as_str() {
                     "content-location" => part_url = value,
-                    "content-type" => part_format = infer_format_from_content_type(&value),
+                    "x-scrapfly-content-format" => explicit_format = value.to_ascii_lowercase(),
+                    "content-type" => part_content_type = value,
                     _ => {}
                 }
             }
@@ -1948,6 +1950,19 @@ fn parse_multipart_related(
         if part_url.is_empty() {
             continue;
         }
+        let mut part_format = if !explicit_format.is_empty() {
+            explicit_format
+        } else {
+            let inferred = infer_format_from_content_type(&part_content_type);
+            if inferred == "text"
+                && formats.len() == 1
+                && formats[0].eq_ignore_ascii_case("axtree")
+            {
+                "axtree".to_string()
+            } else {
+                inferred
+            }
+        };
         if part_format.is_empty() {
             part_format = formats.first().copied().unwrap_or("html").to_string();
         }
@@ -2598,5 +2613,37 @@ mod timeout_tests {
         for (name, timeout, want) in rows {
             assert_eq!(timeout, want.map(Duration::from_secs), "{name}");
         }
+    }
+
+    #[test]
+    fn multipart_related_distinguishes_axtree_from_text() {
+        let body = "--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\nX-Scrapfly-Content-Format: axtree\r\n\r\nh1: Products\r\n--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\nX-Scrapfly-Content-Format: text\r\n\r\nProducts\r\n--b1--\r\n";
+        let parsed = parse_multipart_related(
+            body,
+            "multipart/related; boundary=b1",
+            &["axtree", "text"],
+        )
+        .expect("parse multipart");
+        let page = parsed
+            .get("https://web-scraping.dev/products")
+            .expect("page present");
+        assert_eq!(page.get("axtree").map(String::as_str), Some("h1: Products"));
+        assert_eq!(page.get("text").map(String::as_str), Some("Products"));
+
+        let fallback_body = "--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\n\r\nh1: Products\r\n--b1--\r\n";
+        let fallback = parse_multipart_related(
+            fallback_body,
+            "multipart/related; boundary=b1",
+            &["axtree"],
+        )
+        .expect("parse fallback");
+        let fallback_page = fallback
+            .get("https://web-scraping.dev/products")
+            .expect("fallback page");
+        assert_eq!(
+            fallback_page.get("axtree").map(String::as_str),
+            Some("h1: Products")
+        );
+        assert!(!fallback_page.contains_key("text"));
     }
 }
