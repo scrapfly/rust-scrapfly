@@ -264,8 +264,12 @@ impl ScreenshotOption {
 }
 
 /// Scrape output format.
+///
+/// Non-exhaustive: the API adds formats, and a new member must not break a
+/// downstream `match`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Format {
     /// Structured JSON.
     Json,
@@ -374,8 +378,12 @@ impl CompressionFormat {
 }
 
 /// Content formats the crawler API supports.
+///
+/// Non-exhaustive: the API adds formats, and a new member must not break a
+/// downstream `match`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CrawlerContentFormat {
     /// Raw HTML.
     Html,

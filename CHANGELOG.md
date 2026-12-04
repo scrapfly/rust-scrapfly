@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.0.0 (2026-12-04)
+
+### Breaking changes
+
+- `Format` and `CrawlerContentFormat` have a new member, `Axtree`, and are `#[non_exhaustive]` from this release on, so
+  that the next format the API adds is not a breaking change.
+  Migration: a `match` on either enum adds a `_` arm.
+
+### Added
+
+- The `axtree` format, a compact outline of the page's accessibility tree: `Format::Axtree` for a scrape (its format
+  options apply: `axtree:no_links,only_content`) and `CrawlerContentFormat::Axtree` for a crawler's content formats and
+  the reads of its contents.
+
+### Fixed
+
+- A crawl's multipart contents are keyed by the format the API names for each part (`X-Scrapfly-Content-Format`), so
+  two formats of one MIME type (`text` and `axtree`) no longer overwrite each other. A lone `text/plain` part is
+  `axtree` when `axtree` is the only format asked.
+
 ## 1.0.0 (2026-11-30)
 
 ### Breaking changes
