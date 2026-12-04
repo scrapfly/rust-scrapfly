@@ -1954,9 +1954,7 @@ fn parse_multipart_related(
             explicit_format
         } else {
             let inferred = infer_format_from_content_type(&part_content_type);
-            if inferred == "text"
-                && formats.len() == 1
-                && formats[0].eq_ignore_ascii_case("axtree")
+            if inferred == "text" && formats.len() == 1 && formats[0].eq_ignore_ascii_case("axtree")
             {
                 "axtree".to_string()
             } else {
@@ -2618,12 +2616,9 @@ mod timeout_tests {
     #[test]
     fn multipart_related_distinguishes_axtree_from_text() {
         let body = "--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\nX-Scrapfly-Content-Format: axtree\r\n\r\nh1: Products\r\n--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\nX-Scrapfly-Content-Format: text\r\n\r\nProducts\r\n--b1--\r\n";
-        let parsed = parse_multipart_related(
-            body,
-            "multipart/related; boundary=b1",
-            &["axtree", "text"],
-        )
-        .expect("parse multipart");
+        let parsed =
+            parse_multipart_related(body, "multipart/related; boundary=b1", &["axtree", "text"])
+                .expect("parse multipart");
         let page = parsed
             .get("https://web-scraping.dev/products")
             .expect("page present");
@@ -2631,12 +2626,9 @@ mod timeout_tests {
         assert_eq!(page.get("text").map(String::as_str), Some("Products"));
 
         let fallback_body = "--b1\r\nContent-Type: text/plain\r\nContent-Location: https://web-scraping.dev/products\r\n\r\nh1: Products\r\n--b1--\r\n";
-        let fallback = parse_multipart_related(
-            fallback_body,
-            "multipart/related; boundary=b1",
-            &["axtree"],
-        )
-        .expect("parse fallback");
+        let fallback =
+            parse_multipart_related(fallback_body, "multipart/related; boundary=b1", &["axtree"])
+                .expect("parse fallback");
         let fallback_page = fallback
             .get("https://web-scraping.dev/products")
             .expect("fallback page");

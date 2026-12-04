@@ -3253,7 +3253,9 @@ fn axtree_format_and_crawler_content_format() {
         .build()
         .expect("build scrape");
     let params = scrape.to_query_pairs().expect("query pairs");
-    assert!(params.iter().any(|(k, v)| k == "format" && v == "axtree:no_links,only_content"));
+    assert!(params
+        .iter()
+        .any(|(k, v)| k == "format" && v == "axtree:no_links,only_content"));
 
     let crawl = CrawlerConfig::builder("https://web-scraping.dev/products")
         .content_format(CrawlerContentFormat::Axtree)
