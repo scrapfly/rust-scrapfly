@@ -3284,9 +3284,9 @@ async fn cloud_browser_api_once(body: &'static str) -> (Client, tokio::task::Joi
     (client, server)
 }
 
-/// The raw request starts with `METHOD PATH?key=KEY HTTP/1.1` and carries the SDK's user agent.
-fn assert_cloud_browser_request(raw: &str, method: &str, path: &str) {
-    let line = format!("{method} {path}?key={} HTTP/1.1", CLOUD_BROWSER_KEY.1);
+/// The raw request starts with `METHOD PATH?key=KEY`, then `rest`, then ` HTTP/1.1`, and carries the SDK's user agent.
+fn assert_cloud_browser_request(raw: &str, method: &str, path: &str, rest: &str) {
+    let line = format!("{method} {path}?key={}{rest} HTTP/1.1", CLOUD_BROWSER_KEY.1);
     assert!(raw.starts_with(&line), "want {line}, raw: {raw}");
     assert!(
         raw.to_ascii_lowercase()
@@ -3315,6 +3315,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         &server.await.expect("server"),
         "GET",
         "/session/checkout%20flow%2F1",
+        "",
     );
     assert_eq!(
         session,
@@ -3352,7 +3353,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_session("plain")
         .await
         .expect("session with its optional keys left out");
-    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/session/plain");
+    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/session/plain", "");
     assert_eq!(
         plain,
         scrapfly_sdk::CloudBrowserSession {
@@ -3383,6 +3384,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         &server.await.expect("server"),
         "GET",
         "/run/run%2F1%3Fx/info",
+        "",
     );
     assert_eq!(
         info,
@@ -3412,7 +3414,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_run_info("run-2")
         .await
         .expect("run info of a failed run");
-    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/run/run-2/info");
+    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/run/run-2/info", "");
     assert_eq!(
         failed,
         scrapfly_sdk::CloudBrowserRunInfo {
@@ -3435,6 +3437,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         &server.await.expect("server"),
         "POST",
         "/run/run%2F1%3Fx/stop",
+        "",
     );
     assert_eq!(
         stopped,
@@ -3445,6 +3448,212 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
             message: "Session terminated successfully".into(),
         }
     );
+}
+
+/// An id holding a space, a slash and a question mark, and the one path segment it must become.
+const CLOUD_BROWSER_ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
+
+/// A second odd id, a vault item's item id, so that the two ids of its path cannot trade places unseen.
+const CLOUD_BROWSER_ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
+
+/// A Cloud Browser call whose URL carries the key, and its ids when it has some.
+#[derive(Clone, Copy)]
+enum CloudBrowserRestCall {
+    Unblock,
+    ExtensionList,
+    ExtensionGet,
+    ExtensionUpload,
+    ExtensionDelete,
+    VaultCreate,
+    VaultList,
+    VaultGet,
+    VaultUpdate,
+    VaultDelete,
+    VaultRotate,
+    VaultItemList,
+    VaultItemCreate,
+    VaultItemUpdate,
+    VaultItemDelete,
+    VaultServiceLink,
+    VaultServiceUpdate,
+    VaultServiceUnlink,
+    VaultServiceSync,
+    VaultServiceTest,
+    RunPlayback,
+    RunVideo,
+    SessionStop,
+    Sessions,
+}
+
+impl CloudBrowserRestCall {
+    /// Sends the call with `id` as its id, and `item_id` as a vault item's item id; returns the error it answered, `None`
+    /// when it went through.
+    async fn send(self, client: &Client, id: &str, item_id: &str) -> Option<ScrapflyError> {
+        let item = serde_json::json!({"type": "login", "label": "shop", "origin": "https://web-scraping.dev"});
+        match self {
+            Self::Unblock => client
+                .cloud_browser_unblock(&scrapfly_sdk::UnblockConfig {
+                    url: "https://web-scraping.dev".into(),
+                    ..Default::default()
+                })
+                .await
+                .err(),
+            Self::ExtensionList => client.cloud_browser_extension_list().await.err(),
+            Self::ExtensionGet => client.cloud_browser_extension_get(id).await.err(),
+            Self::ExtensionUpload => {
+                let path = std::env::temp_dir()
+                    .join(format!("scrapfly-sdk-extension-{}.zip", std::process::id()));
+                std::fs::write(&path, b"PK\x03\x04zip").expect("write the extension");
+                let sent = client.cloud_browser_extension_upload(&path).await.err();
+                std::fs::remove_file(&path).expect("remove the extension");
+                sent
+            }
+            Self::ExtensionDelete => client.cloud_browser_extension_delete(id).await.err(),
+            Self::VaultCreate => client.cloud_browser_vault_create("shop", None).await.err(),
+            Self::VaultList => client.cloud_browser_vault_list().await.err(),
+            Self::VaultGet => client.cloud_browser_vault_get(id).await.err(),
+            Self::VaultUpdate => client
+                .cloud_browser_vault_update(id, Some("shop"), None)
+                .await
+                .err(),
+            Self::VaultDelete => client.cloud_browser_vault_delete(id).await.err(),
+            Self::VaultRotate => client
+                .cloud_browser_vault_rotate(id, "vault-key")
+                .await
+                .err(),
+            Self::VaultItemList => client.cloud_browser_vault_item_list(id).await.err(),
+            Self::VaultItemCreate => client
+                .cloud_browser_vault_item_create(id, "vault-key", item)
+                .await
+                .err(),
+            Self::VaultItemUpdate => client
+                .cloud_browser_vault_item_update(id, item_id, None, item)
+                .await
+                .err(),
+            Self::VaultItemDelete => client
+                .cloud_browser_vault_item_delete(id, item_id)
+                .await
+                .err(),
+            Self::VaultServiceLink => client
+                .cloud_browser_vault_service_link(
+                    id,
+                    "vault-key",
+                    VaultLinkedService::OnePassword,
+                    "token",
+                    serde_json::json!({"vault_name": "shop"}),
+                )
+                .await
+                .err(),
+            Self::VaultServiceUpdate => client
+                .cloud_browser_vault_service_update(
+                    id,
+                    None,
+                    None,
+                    Some(serde_json::json!({"vault_name": "shop"})),
+                )
+                .await
+                .err(),
+            Self::VaultServiceUnlink => client
+                .cloud_browser_vault_service_unlink(id, true)
+                .await
+                .err(),
+            Self::VaultServiceSync => client
+                .cloud_browser_vault_service_sync(id, "vault-key")
+                .await
+                .err(),
+            Self::VaultServiceTest => client
+                .cloud_browser_vault_service_test(id, "vault-key", None, None)
+                .await
+                .err(),
+            Self::RunPlayback => client.cloud_browser_playback(id).await.err(),
+            Self::RunVideo => client.cloud_browser_video(id).await.err(),
+            Self::SessionStop => client.cloud_browser_session_stop(id).await.err(),
+            Self::Sessions => client.cloud_browser_sessions().await.err(),
+        }
+    }
+}
+
+/// Each call puts each id into its path as one escaped segment, and the key into its query escaped.
+#[tokio::test]
+async fn a_cloud_browser_call_escapes_its_ids_and_its_key() {
+    use CloudBrowserRestCall::*;
+    let odd = CLOUD_BROWSER_ODD_ID.1;
+    let item = CLOUD_BROWSER_ODD_ITEM_ID.1;
+    // The method, the path, and what the query holds after the key.
+    let rows = [
+        (Unblock, "POST", "/unblock".to_string(), ""),
+        (ExtensionList, "GET", "/extension".to_string(), ""),
+        (ExtensionGet, "GET", format!("/extension/{odd}"), ""),
+        (ExtensionUpload, "POST", "/extension".to_string(), ""),
+        (ExtensionDelete, "DELETE", format!("/extension/{odd}"), ""),
+        (VaultCreate, "POST", "/vault".to_string(), ""),
+        (VaultList, "GET", "/vault".to_string(), ""),
+        (VaultGet, "GET", format!("/vault/{odd}"), ""),
+        (VaultUpdate, "PATCH", format!("/vault/{odd}"), ""),
+        (VaultDelete, "DELETE", format!("/vault/{odd}"), ""),
+        (VaultRotate, "POST", format!("/vault/{odd}/rotate"), ""),
+        (VaultItemList, "GET", format!("/vault/{odd}/item"), ""),
+        (VaultItemCreate, "POST", format!("/vault/{odd}/item"), ""),
+        (
+            VaultItemUpdate,
+            "PATCH",
+            format!("/vault/{odd}/item/{item}"),
+            "",
+        ),
+        (
+            VaultItemDelete,
+            "DELETE",
+            format!("/vault/{odd}/item/{item}"),
+            "",
+        ),
+        (
+            VaultServiceLink,
+            "POST",
+            format!("/vault/{odd}/service"),
+            "",
+        ),
+        (
+            VaultServiceUpdate,
+            "PATCH",
+            format!("/vault/{odd}/service"),
+            "",
+        ),
+        (
+            VaultServiceUnlink,
+            "DELETE",
+            format!("/vault/{odd}/service"),
+            "&keep_items=true",
+        ),
+        (
+            VaultServiceSync,
+            "POST",
+            format!("/vault/{odd}/service/sync"),
+            "",
+        ),
+        (
+            VaultServiceTest,
+            "POST",
+            format!("/vault/{odd}/service/test"),
+            "",
+        ),
+        (RunPlayback, "GET", format!("/run/{odd}/playback"), ""),
+        (RunVideo, "GET", format!("/run/{odd}/video"), ""),
+        (SessionStop, "POST", format!("/session/{odd}/stop"), ""),
+        (Sessions, "GET", "/sessions".to_string(), ""),
+    ];
+    for (call, method, path, rest) in rows {
+        let (client, server) = cloud_browser_api_once("{}").await;
+
+        let sent = call
+            .send(&client, CLOUD_BROWSER_ODD_ID.0, CLOUD_BROWSER_ODD_ITEM_ID.0)
+            .await;
+
+        let raw = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap_or_else(|_| panic!("{method} {path}: no request, the call answered {sent:?}"))
+            .expect("server");
+        assert_cloud_browser_request(&raw, method, &path, rest);
+    }
 }
 
 /// An empty id, `.` or `..` would name another route: each call refuses it before any request.
@@ -3459,11 +3668,62 @@ async fn a_cloud_browser_call_refuses_an_id_that_is_no_path_segment() {
         .expect("client");
 
     for id in ["", ".", ".."] {
-        let rows = [
+        let mut rows = vec![
             ("session", client.cloud_browser_session(id).await.err()),
             ("run info", client.cloud_browser_run_info(id).await.err()),
             ("run stop", client.cloud_browser_run_stop(id).await.err()),
         ];
+        // Every other call with an id; a vault item's two ids each in turn.
+        use CloudBrowserRestCall::*;
+        for (name, call) in [
+            ("extension get", ExtensionGet),
+            ("extension delete", ExtensionDelete),
+            ("vault get", VaultGet),
+            ("vault update", VaultUpdate),
+            ("vault delete", VaultDelete),
+            ("vault rotate", VaultRotate),
+            ("vault item list", VaultItemList),
+            ("vault item create", VaultItemCreate),
+            ("vault service link", VaultServiceLink),
+            ("vault service update", VaultServiceUpdate),
+            ("vault service unlink", VaultServiceUnlink),
+            ("vault service sync", VaultServiceSync),
+            ("vault service test", VaultServiceTest),
+            ("run playback", RunPlayback),
+            ("run video", RunVideo),
+            ("session stop", SessionStop),
+        ] {
+            rows.push((name, call.send(&client, id, "item-1").await));
+        }
+        let item = serde_json::json!({"label": "shop"});
+        rows.push((
+            "vault item update, its vault",
+            client
+                .cloud_browser_vault_item_update(id, "item-1", None, item.clone())
+                .await
+                .err(),
+        ));
+        rows.push((
+            "vault item update, its item",
+            client
+                .cloud_browser_vault_item_update("vault-1", id, None, item)
+                .await
+                .err(),
+        ));
+        rows.push((
+            "vault item delete, its vault",
+            client
+                .cloud_browser_vault_item_delete(id, "item-1")
+                .await
+                .err(),
+        ));
+        rows.push((
+            "vault item delete, its item",
+            client
+                .cloud_browser_vault_item_delete("vault-1", id)
+                .await
+                .err(),
+        ));
         for (name, err) in rows {
             assert!(
                 matches!(err, Some(ScrapflyError::Config(_))),

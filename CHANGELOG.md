@@ -16,6 +16,9 @@
   caller, who decides whether to call again; it was sent again up to three times.
 - `UnblockConfig`'s `timeout` and `browser_timeout` documentation gives their unit and limits: seconds, `timeout` at
   most 300, `browser_timeout` from 60 to 1800.
+- The Cloud Browser calls put each extension, vault, vault item, run and session id into the URL path as one
+  percent-encoded segment, and the API key into the query escaped: an id holding `/`, `?` or `#` reached another route,
+  or moved the rest of the path into the query or the fragment. An empty id, `.` or `..` is refused before any request.
 
 ## 2.0.0 (2026-12-04)
 

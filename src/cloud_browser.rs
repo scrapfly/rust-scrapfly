@@ -558,13 +558,7 @@ impl Client {
         &self,
         config: &UnblockConfig,
     ) -> Result<UnblockResult, ScrapflyError> {
-        let url = format!(
-            "{}/unblock?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid unblock url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["unblock"])?;
         let body = serde_json::to_vec(config)?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -581,13 +575,7 @@ impl Client {
 
     /// List browser extensions for the account.
     pub async fn cloud_browser_extension_list(&self) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/extension?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid extension url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["extension"])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -602,14 +590,10 @@ impl Client {
         &self,
         extension_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/extension/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            extension_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid extension url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "extension",
+            Self::cloud_browser_id("extension_id", extension_id)?,
+        ])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -624,13 +608,7 @@ impl Client {
         &self,
         file_path: &std::path::Path,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/extension?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid extension url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["extension"])?;
         let file_bytes = std::fs::read(file_path)
             .map_err(|e| ScrapflyError::Config(format!("failed to read extension file: {}", e)))?;
         let file_name = file_path
@@ -680,14 +658,10 @@ impl Client {
         &self,
         extension_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/extension/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            extension_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid extension url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "extension",
+            Self::cloud_browser_id("extension_id", extension_id)?,
+        ])?;
         let resp = self
             .send_with_retry(Method::DELETE, url, None, None)
             .await?;
@@ -719,13 +693,7 @@ impl Client {
         name: &str,
         description: Option<&str>,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["vault"])?;
         let body = serde_json::json!({
             "name": name,
             "description": description.unwrap_or(""),
@@ -746,13 +714,7 @@ impl Client {
 
     /// List all credential vaults for the account.
     pub async fn cloud_browser_vault_list(&self) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["vault"])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -767,14 +729,8 @@ impl Client {
         &self,
         vault_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url =
+            self.cloud_browser_rest_url(&["vault", Self::cloud_browser_id("vault_id", vault_id)?])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -792,14 +748,8 @@ impl Client {
         name: Option<&str>,
         description: Option<&str>,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url =
+            self.cloud_browser_rest_url(&["vault", Self::cloud_browser_id("vault_id", vault_id)?])?;
         let mut body_map = serde_json::Map::new();
         if let Some(v) = name {
             body_map.insert("name".into(), serde_json::Value::String(v.into()));
@@ -826,14 +776,8 @@ impl Client {
         &self,
         vault_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url =
+            self.cloud_browser_rest_url(&["vault", Self::cloud_browser_id("vault_id", vault_id)?])?;
         let resp = self
             .send_with_retry(Method::DELETE, url, None, None)
             .await?;
@@ -855,14 +799,11 @@ impl Client {
         vault_id: &str,
         current_vault_key: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/rotate?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "rotate",
+        ])?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "X-Vault-Key",
@@ -888,14 +829,11 @@ impl Client {
         &self,
         vault_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/item?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "item",
+        ])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -926,14 +864,11 @@ impl Client {
         vault_key: &str,
         item: serde_json::Value,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/item?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "item",
+        ])?;
         let body_bytes = serde_json::to_vec(&item)?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -966,15 +901,12 @@ impl Client {
         vault_key: Option<&str>,
         patch: serde_json::Value,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/item/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            item_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "item",
+            Self::cloud_browser_id("item_id", item_id)?,
+        ])?;
         let body_bytes = serde_json::to_vec(&patch)?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -1003,15 +935,12 @@ impl Client {
         vault_id: &str,
         item_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/item/{}?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            item_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "item",
+            Self::cloud_browser_id("item_id", item_id)?,
+        ])?;
         let resp = self
             .send_with_retry(Method::DELETE, url, None, None)
             .await?;
@@ -1058,14 +987,11 @@ impl Client {
         token: &str,
         linked_service_data: serde_json::Value,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/service?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "service",
+        ])?;
         let body = serde_json::json!({
             "linked_service": linked_service.as_str(),
             "token": token,
@@ -1105,14 +1031,11 @@ impl Client {
         token: Option<&str>,
         linked_service_data: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/service?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "service",
+        ])?;
         let mut body_map = serde_json::Map::new();
         if let Some(t) = token {
             body_map.insert("token".into(), serde_json::Value::String(t.into()));
@@ -1154,15 +1077,13 @@ impl Client {
         vault_id: &str,
         keep_items: bool,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/service?keep_items={}&key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            keep_items,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let mut url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "service",
+        ])?;
+        url.query_pairs_mut()
+            .append_pair("keep_items", &keep_items.to_string());
         let resp = self
             .send_with_retry(Method::DELETE, url, None, None)
             .await?;
@@ -1187,14 +1108,12 @@ impl Client {
         vault_id: &str,
         vault_key: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/service/sync?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "service",
+            "sync",
+        ])?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "X-Vault-Key",
@@ -1233,14 +1152,12 @@ impl Client {
         linked_service: Option<VaultLinkedService>,
         token: Option<&str>,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/vault/{}/service/test?key={}",
-            rest_base(self.cloud_browser_host()),
-            vault_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid vault url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "vault",
+            Self::cloud_browser_id("vault_id", vault_id)?,
+            "service",
+            "test",
+        ])?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "X-Vault-Key",
@@ -1283,14 +1200,11 @@ impl Client {
         &self,
         run_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/run/{}/playback?key={}",
-            rest_base(self.cloud_browser_host()),
-            run_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid playback url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "run",
+            Self::cloud_browser_id("run_id", run_id)?,
+            "playback",
+        ])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -1338,17 +1252,11 @@ impl Client {
 
     /// Terminate a Cloud Browser session.
     pub async fn cloud_browser_session_stop(&self, session_id: &str) -> Result<(), ScrapflyError> {
-        if session_id.is_empty() {
-            return Err(ScrapflyError::Config("session_id is required".into()));
-        }
-        let url = format!(
-            "{}/session/{}/stop?key={}",
-            rest_base(self.cloud_browser_host()),
-            session_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid session url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "session",
+            Self::cloud_browser_id("session_id", session_id)?,
+            "stop",
+        ])?;
         let resp = self.send_with_retry(Method::POST, url, None, None).await?;
         let status = resp.status().as_u16();
         if status != 200 {
@@ -1360,13 +1268,7 @@ impl Client {
 
     /// List all running Cloud Browser sessions.
     pub async fn cloud_browser_sessions(&self) -> Result<serde_json::Value, ScrapflyError> {
-        let url = format!(
-            "{}/sessions?key={}",
-            rest_base(self.cloud_browser_host()),
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid sessions url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&["sessions"])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -1378,14 +1280,11 @@ impl Client {
 
     /// Download a debug session recording video (raw bytes).
     pub async fn cloud_browser_video(&self, run_id: &str) -> Result<Vec<u8>, ScrapflyError> {
-        let url = format!(
-            "{}/run/{}/video?key={}",
-            rest_base(self.cloud_browser_host()),
-            run_id,
-            self.api_key()
-        );
-        let url = Url::parse(&url)
-            .map_err(|e| ScrapflyError::Config(format!("invalid video url: {}", e)))?;
+        let url = self.cloud_browser_rest_url(&[
+            "run",
+            Self::cloud_browser_id("run_id", run_id)?,
+            "video",
+        ])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
