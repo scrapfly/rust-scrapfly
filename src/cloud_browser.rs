@@ -604,6 +604,8 @@ impl Client {
     }
 
     /// Upload a browser extension from a local file (.zip or .crx).
+    ///
+    /// It is sent once: sent again, an upload that went through answers `is_update` true for the extension it created.
     pub async fn cloud_browser_extension_upload(
         &self,
         file_path: &std::path::Path,
@@ -643,7 +645,7 @@ impl Client {
                 .map_err(|e| ScrapflyError::Config(format!("invalid content-type: {}", e)))?,
         );
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body))
+            .send_once(Method::POST, url, Some(headers), Some(body))
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -654,6 +656,8 @@ impl Client {
     }
 
     /// Delete a browser extension by ID.
+    ///
+    /// It is sent once: a delete that went through answers 404 when it is sent again.
     pub async fn cloud_browser_extension_delete(
         &self,
         extension_id: &str,
@@ -662,9 +666,7 @@ impl Client {
             "extension",
             Self::cloud_browser_id("extension_id", extension_id)?,
         ])?;
-        let resp = self
-            .send_with_retry(Method::DELETE, url, None, None)
-            .await?;
+        let resp = self.send_once(Method::DELETE, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
         if status != 200 {
@@ -688,6 +690,8 @@ impl Client {
     /// generated vault key under the `key` field of the response — this
     /// is the only time the key is shown. Save it locally; the server
     /// cannot recover it.
+    ///
+    /// It is sent once: sent again, a create that went through makes a second vault, with a key of its own.
     pub async fn cloud_browser_vault_create(
         &self,
         name: &str,
@@ -702,7 +706,7 @@ impl Client {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body_bytes))
+            .send_once(Method::POST, url, Some(headers), Some(body_bytes))
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -772,15 +776,15 @@ impl Client {
     }
 
     /// Delete a vault by id (cascades to all items).
+    ///
+    /// It is sent once: a delete that went through answers 404 when it is sent again.
     pub async fn cloud_browser_vault_delete(
         &self,
         vault_id: &str,
     ) -> Result<serde_json::Value, ScrapflyError> {
         let url =
             self.cloud_browser_rest_url(&["vault", Self::cloud_browser_id("vault_id", vault_id)?])?;
-        let resp = self
-            .send_with_retry(Method::DELETE, url, None, None)
-            .await?;
+        let resp = self.send_once(Method::DELETE, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
         if status != 200 {
@@ -794,6 +798,8 @@ impl Client {
     /// response body. After this call the old key is permanently
     /// invalid for this vault. The current key is forwarded to the
     /// server transiently and never logged by the SDK.
+    ///
+    /// It is sent once: a rotate that went through refuses the old key when it is sent again.
     pub async fn cloud_browser_vault_rotate(
         &self,
         vault_id: &str,
@@ -812,7 +818,7 @@ impl Client {
                 .map_err(|_| ScrapflyError::Config("X-Vault-Key contained invalid bytes".into()))?,
         );
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), None)
+            .send_once(Method::POST, url, Some(headers), None)
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -858,6 +864,8 @@ impl Client {
     ///   "secret": {"password": "hunter2"}
     /// }
     /// ```
+    ///
+    /// It is sent once: sent again, a create that went through adds a second item.
     pub async fn cloud_browser_vault_item_create(
         &self,
         vault_id: &str,
@@ -878,7 +886,7 @@ impl Client {
                 .map_err(|_| ScrapflyError::Config("X-Vault-Key contained invalid bytes".into()))?,
         );
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body_bytes))
+            .send_once(Method::POST, url, Some(headers), Some(body_bytes))
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -930,6 +938,8 @@ impl Client {
     }
 
     /// Delete a single vault item.
+    ///
+    /// It is sent once: a delete that went through answers 404 when it is sent again.
     pub async fn cloud_browser_vault_item_delete(
         &self,
         vault_id: &str,
@@ -941,9 +951,7 @@ impl Client {
             "item",
             Self::cloud_browser_id("item_id", item_id)?,
         ])?;
-        let resp = self
-            .send_with_retry(Method::DELETE, url, None, None)
-            .await?;
+        let resp = self.send_once(Method::DELETE, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
         if status != 200 {
@@ -979,6 +987,8 @@ impl Client {
     /// Linking does not contact the provider — a bad token surfaces on the
     /// first [`Client::cloud_browser_vault_service_sync`], so probe with
     /// [`Client::cloud_browser_vault_service_test`] first.
+    ///
+    /// It is sent once: a link that went through answers 409 when it is sent again.
     pub async fn cloud_browser_vault_service_link(
         &self,
         vault_id: &str,
@@ -1006,7 +1016,7 @@ impl Client {
                 .map_err(|_| ScrapflyError::Config("X-Vault-Key contained invalid bytes".into()))?,
         );
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body_bytes))
+            .send_once(Method::POST, url, Some(headers), Some(body_bytes))
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
@@ -1072,6 +1082,8 @@ impl Client {
     /// The flag is always put on the wire: the server defaults to keeping
     /// the items, and no omission or transport quirk here may turn that
     /// into a delete. No vault key — nothing is sealed or opened.
+    ///
+    /// It is sent once: an unlink that went through answers 404 when it is sent again.
     pub async fn cloud_browser_vault_service_unlink(
         &self,
         vault_id: &str,
@@ -1084,9 +1096,7 @@ impl Client {
         ])?;
         url.query_pairs_mut()
             .append_pair("keep_items", &keep_items.to_string());
-        let resp = self
-            .send_with_retry(Method::DELETE, url, None, None)
-            .await?;
+        let resp = self.send_once(Method::DELETE, url, None, None).await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
         if status != 200 {
@@ -1103,6 +1113,8 @@ impl Client {
     /// The server's own budget is 25 s, inside the client's 160 s default
     /// timeout; a [`crate::client::ClientBuilder::timeout`] set below that
     /// budget cuts the call off before the server can answer.
+    ///
+    /// It is sent once: sent again, it answers 409 while the first sync runs, and runs a second sync once it ended.
     pub async fn cloud_browser_vault_service_sync(
         &self,
         vault_id: &str,
@@ -1121,7 +1133,7 @@ impl Client {
                 .map_err(|_| ScrapflyError::Config("X-Vault-Key contained invalid bytes".into()))?,
         );
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), None)
+            .send_once(Method::POST, url, Some(headers), None)
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;

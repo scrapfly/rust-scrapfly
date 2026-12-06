@@ -21,6 +21,14 @@
   or moved the rest of the path into the query or the fragment. An empty id, `.` or `..` is refused before any request.
 - `Client::cloud_browser_session_stop` sends `POST /session/{id}/stop` once. A 5xx answer or a dropped connection is
   returned to the caller; it was sent up to three times, and a stop that went through then answered 404.
+- The Cloud Browser calls that create, delete, rotate, link, unlink or sync send their request once:
+  `cloud_browser_extension_upload`, `cloud_browser_extension_delete`, `cloud_browser_vault_create`,
+  `cloud_browser_vault_delete`, `cloud_browser_vault_rotate`, `cloud_browser_vault_item_create`,
+  `cloud_browser_vault_item_delete`, `cloud_browser_vault_service_link`, `cloud_browser_vault_service_unlink` and
+  `cloud_browser_vault_service_sync`. A 5xx answer or a dropped connection is returned to the caller. Each was sent up
+  to three times, and a call that went through then answered as a second call: a create made a second vault or item, a
+  delete, link or unlink answered 404 or 409, a rotate refused the old key with 400, a sync answered 409 or ran a second
+  sync, and an upload answered as an update.
 
 ## 2.0.0 (2026-12-04)
 

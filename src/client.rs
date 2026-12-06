@@ -2575,6 +2575,20 @@ mod timeout_tests {
         RunStop,
         SessionRead,
         RunInfoRead,
+        ExtensionUpload,
+        ExtensionDelete,
+        VaultCreate,
+        VaultUpdate,
+        VaultDelete,
+        VaultRotate,
+        VaultItemCreate,
+        VaultItemUpdate,
+        VaultItemDelete,
+        ServiceLink,
+        ServiceUpdate,
+        ServiceUnlink,
+        ServiceSync,
+        ServiceTest,
     }
 
     impl CloudBrowserCall {
@@ -2598,95 +2612,156 @@ mod timeout_tests {
                     .await
                     .unwrap_err(),
                 Self::RunInfoRead => client.cloud_browser_run_info("run-1").await.unwrap_err(),
+                Self::ExtensionUpload => client
+                    .cloud_browser_extension_upload(
+                        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::ExtensionDelete => client
+                    .cloud_browser_extension_delete("extension-1")
+                    .await
+                    .unwrap_err(),
+                Self::VaultCreate => client
+                    .cloud_browser_vault_create("vault", None)
+                    .await
+                    .unwrap_err(),
+                Self::VaultUpdate => client
+                    .cloud_browser_vault_update("vault-1", Some("renamed"), None)
+                    .await
+                    .unwrap_err(),
+                Self::VaultDelete => client
+                    .cloud_browser_vault_delete("vault-1")
+                    .await
+                    .unwrap_err(),
+                Self::VaultRotate => client
+                    .cloud_browser_vault_rotate("vault-1", "vault-key")
+                    .await
+                    .unwrap_err(),
+                Self::VaultItemCreate => client
+                    .cloud_browser_vault_item_create(
+                        "vault-1",
+                        "vault-key",
+                        serde_json::json!({"type": "password", "label": "login"}),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::VaultItemUpdate => client
+                    .cloud_browser_vault_item_update(
+                        "vault-1",
+                        "item-1",
+                        None,
+                        serde_json::json!({"label": "login"}),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::VaultItemDelete => client
+                    .cloud_browser_vault_item_delete("vault-1", "item-1")
+                    .await
+                    .unwrap_err(),
+                Self::ServiceLink => client
+                    .cloud_browser_vault_service_link(
+                        "vault-1",
+                        "vault-key",
+                        crate::enums::VaultLinkedService::OnePassword,
+                        "token",
+                        serde_json::json!({"vault_name": "Scrapfly"}),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::ServiceUpdate => client
+                    .cloud_browser_vault_service_update(
+                        "vault-1",
+                        None,
+                        None,
+                        Some(serde_json::json!({"sync_mode": "manual"})),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::ServiceUnlink => client
+                    .cloud_browser_vault_service_unlink("vault-1", true)
+                    .await
+                    .unwrap_err(),
+                Self::ServiceSync => client
+                    .cloud_browser_vault_service_sync("vault-1", "vault-key")
+                    .await
+                    .unwrap_err(),
+                Self::ServiceTest => client
+                    .cloud_browser_vault_service_test("vault-1", "vault-key", None, None)
+                    .await
+                    .unwrap_err(),
             }
         }
     }
 
-    /// A call whose replay is not free (an unblock, a session stop, a run stop) is sent once; a read is tried again on a
-    /// 5xx and on a closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
+    /// A call whose replay is not free is sent once: an unblock, a stop, and each create, delete, rotate, link, unlink
+    /// and sync. A read, a PATCH, which sets the same fields again, and a service test, which reads, are tried again on
+    /// a 5xx and on a closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
     #[tokio::test(start_paused = true)]
     async fn a_cloud_browser_call_is_sent_as_often_as_its_replay_allows() {
         use CloudBrowserCall::*;
-        // The error's status and code; `None`: a transport error.
-        let rows = [
+        // The answers each call meets, with the error's status and code; `None`: a transport error.
+        let failures = [
             (
-                "an unblock, a session lost",
-                Unblock,
-                Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST),
-                1,
-                Some((500, "ERR::BROWSER::UNBLOCK_SESSION_LOST")),
-            ),
-            (
-                "an unblock that failed",
-                Unblock,
-                Answer::Reply(Duration::ZERO, UNBLOCK_FAILED),
-                1,
-                Some((503, "ERR::BROWSER::UNBLOCK_FAILED")),
-            ),
-            (
-                "an unblock, a bad gateway",
-                Unblock,
+                "a bad gateway",
                 Answer::Reply(Duration::ZERO, BAD_GATEWAY),
-                1,
                 Some((502, "")),
             ),
-            (
-                "an unblock, a connection closed",
-                Unblock,
-                Answer::Close,
-                1,
-                None,
-            ),
-            (
-                "a session stop, a bad gateway",
-                SessionStop,
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
-                1,
-                Some((502, "")),
-            ),
-            (
-                "a session stop, a connection closed",
-                SessionStop,
-                Answer::Close,
-                1,
-                None,
-            ),
-            (
-                "a run stop, a bad gateway",
-                RunStop,
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
-                1,
-                Some((502, "")),
-            ),
-            (
-                "a run stop, a connection closed",
-                RunStop,
-                Answer::Close,
-                1,
-                None,
-            ),
-            (
-                "a session read, a bad gateway",
-                SessionRead,
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
-                3,
-                Some((502, "")),
-            ),
-            (
-                "a session read, a connection closed",
-                SessionRead,
-                Answer::Close,
-                3,
-                None,
-            ),
-            (
-                "a run info read, a bad gateway",
-                RunInfoRead,
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
-                3,
-                Some((502, "")),
-            ),
+            ("a connection closed", Answer::Close, None),
         ];
+        // Each call, and how many times it is sent on each of those answers.
+        let calls = [
+            ("an unblock", Unblock, 1),
+            ("a session stop", SessionStop, 1),
+            ("a run stop", RunStop, 1),
+            ("an extension upload", ExtensionUpload, 1),
+            ("an extension delete", ExtensionDelete, 1),
+            ("a vault create", VaultCreate, 1),
+            ("a vault delete", VaultDelete, 1),
+            ("a vault rotate", VaultRotate, 1),
+            ("a vault item create", VaultItemCreate, 1),
+            ("a vault item delete", VaultItemDelete, 1),
+            ("a service link", ServiceLink, 1),
+            ("a service unlink", ServiceUnlink, 1),
+            ("a service sync", ServiceSync, 1),
+            ("a session read", SessionRead, 3),
+            ("a run info read", RunInfoRead, 3),
+            ("a vault update", VaultUpdate, 3),
+            ("a vault item update", VaultItemUpdate, 3),
+            ("a service update", ServiceUpdate, 3),
+            ("a service test", ServiceTest, 3),
+        ];
+        let rows = calls
+            .into_iter()
+            .flat_map(|(call_name, call, sends)| {
+                failures
+                    .into_iter()
+                    .map(move |(answer_name, answer, expected)| {
+                        (
+                            format!("{call_name}, {answer_name}"),
+                            call,
+                            answer,
+                            sends,
+                            expected,
+                        )
+                    })
+            })
+            .chain([
+                (
+                    "an unblock, a session lost".to_string(),
+                    Unblock,
+                    Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST),
+                    1,
+                    Some((500, "ERR::BROWSER::UNBLOCK_SESSION_LOST")),
+                ),
+                (
+                    "an unblock that failed".to_string(),
+                    Unblock,
+                    Answer::Reply(Duration::ZERO, UNBLOCK_FAILED),
+                    1,
+                    Some((503, "ERR::BROWSER::UNBLOCK_FAILED")),
+                ),
+            ]);
         for (name, call, answer, sends, expected) in rows {
             let (host, hits) = serve(answer).await;
             // Counts the on_request calls whose headers carry the SDK's User-Agent.
