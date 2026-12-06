@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `Client::cloud_browser_unblock` sends `POST /unblock` once. A 5xx answer or a dropped connection is returned to the
+  caller, who decides whether to call again; it was sent again up to three times.
+
 ## 2.0.0 (2026-12-04)
 
 ### Breaking changes

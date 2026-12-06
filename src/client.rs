@@ -2347,6 +2347,8 @@ mod timeout_tests {
     const BAD_GATEWAY: &[u8] =
         b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
     const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+    const UNBLOCK_SESSION_LOST: &[u8] = b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: 103\r\nconnection: close\r\n\r\n{\"code\":\"ERR::BROWSER::UNBLOCK_SESSION_LOST\",\"message\":\"The browser session was lost\",\"retryable\":true}";
+    const UNBLOCK_FAILED: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"code\":\"ERR::BROWSER::UNBLOCK_FAILED\",\"message\":\"The page could not be unblocked\",\"retryable\":true}";
 
     /// Accepts every connection and counts it, then answers the request it reads.
     async fn serve(answer: Answer) -> (String, Arc<AtomicUsize>) {
@@ -2508,6 +2510,63 @@ mod timeout_tests {
 
             assert_eq!(hits.load(Ordering::SeqCst), sends, "{name}: sends");
             assert_eq!(is_timeout(&err), timed_out, "{name}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unblock_is_sent_once_and_its_error_returned() {
+        // The error's status and code; `None`: a transport error.
+        let rows = [
+            (
+                "a session lost",
+                Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST),
+                Some((500, "ERR::BROWSER::UNBLOCK_SESSION_LOST")),
+            ),
+            (
+                "an unblock that failed",
+                Answer::Reply(Duration::ZERO, UNBLOCK_FAILED),
+                Some((503, "ERR::BROWSER::UNBLOCK_FAILED")),
+            ),
+            (
+                "a bad gateway",
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                Some((502, "")),
+            ),
+            ("a connection closed before an answer", Answer::Close, None),
+        ];
+        for (name, answer, expected) in rows {
+            let (host, hits) = serve(answer).await;
+            // Counts the on_request calls whose headers carry the SDK's User-Agent.
+            let hooked = Arc::new(AtomicUsize::new(0));
+            let counter = hooked.clone();
+            let client = Client::builder()
+                .api_key("key")
+                .cloud_browser_host(host)
+                .on_request(Arc::new(move |_: &Method, _: &Url, h: &HeaderMap| {
+                    if h.get(USER_AGENT).and_then(|v| v.to_str().ok()) == Some(SDK_USER_AGENT) {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                }))
+                .build()
+                .unwrap();
+
+            let err = client
+                .cloud_browser_unblock(&crate::cloud_browser::UnblockConfig {
+                    url: "https://web-scraping.dev".into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err();
+
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{name}: sends");
+            assert_eq!(hooked.load(Ordering::SeqCst), 1, "{name}: on_request");
+            match (expected, &err) {
+                (Some(want), ScrapflyError::ApiServer(e)) => {
+                    assert_eq!((e.http_status, e.code.as_str()), want, "{name}")
+                }
+                (None, ScrapflyError::Transport(_)) => {}
+                _ => panic!("{name}: {err:?}"),
+            }
         }
     }
 

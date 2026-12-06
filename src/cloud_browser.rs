@@ -452,6 +452,10 @@ impl Client {
     }
 
     /// Call `POST /unblock` to bypass anti-bot protection.
+    ///
+    /// The request is sent once, with no retry: an error, a 5xx or a dropped
+    /// connection included, is returned to the caller, who decides whether to
+    /// call again.
     pub async fn cloud_browser_unblock(
         &self,
         config: &UnblockConfig,
@@ -467,7 +471,7 @@ impl Client {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body))
+            .send_once(Method::POST, url, Some(headers), Some(body))
             .await?;
         let status = resp.status().as_u16();
         let body = resp.bytes().await.map_err(ScrapflyError::from)?;
