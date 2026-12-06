@@ -214,8 +214,52 @@ impl Client {
     }
 
     fn build_url(&self, path: &str, query: &[(String, String)]) -> Result<Url, ScrapflyError> {
-        let mut u = Url::parse(&format!("{}{}", self.host, path))
+        let u = Url::parse(&format!("{}{}", self.host, path))
             .map_err(|e| ScrapflyError::Config(format!("invalid url: {}", e)))?;
+        Ok(self.with_key(u, query))
+    }
+
+    /// The URL of `segments` under `base`, each one percent-encoded path segment, with the key then `query` in its
+    /// query.
+    pub(crate) fn path_url(
+        &self,
+        base: &str,
+        segments: &[&str],
+        query: &[(String, String)],
+    ) -> Result<Url, ScrapflyError> {
+        let mut u = Url::parse(base)
+            .map_err(|e| ScrapflyError::Config(format!("invalid url {base}: {e}")))?;
+        u.path_segments_mut()
+            .map_err(|_| ScrapflyError::Config(format!("invalid url: {base}")))?
+            .pop_if_empty()
+            .extend(segments);
+        Ok(self.with_key(u, query))
+    }
+
+    /// `id` as one segment of a URL path, refused before any request when it is empty, `.` or `..`: the path would
+    /// name another route.
+    pub(crate) fn path_id<'a>(name: &str, id: &'a str) -> Result<&'a str, ScrapflyError> {
+        match id {
+            "" => Err(ScrapflyError::Config(format!("{name} is required"))),
+            "." | ".." => Err(ScrapflyError::Config(format!("{name} {id:?} is not an id"))),
+            _ => Ok(id),
+        }
+    }
+
+    /// The URL of the crawl `uuid` then `tail` under the API host, with the key then `query` in its query.
+    fn crawl_url(
+        &self,
+        uuid: &str,
+        tail: &[&str],
+        query: &[(String, String)],
+    ) -> Result<Url, ScrapflyError> {
+        let mut segments = vec!["crawl", Self::path_id("uuid", uuid)?];
+        segments.extend_from_slice(tail);
+        self.path_url(&self.host, &segments, query)
+    }
+
+    /// `u` with the key, then `query`, appended to its query.
+    fn with_key(&self, mut u: Url, query: &[(String, String)]) -> Url {
         {
             let mut pairs = u.query_pairs_mut();
             pairs.append_pair("key", &self.key);
@@ -223,7 +267,7 @@ impl Client {
                 pairs.append_pair(k, v);
             }
         }
-        Ok(u)
+        u
     }
 
     /// Verify the API key by hitting `/account`.
@@ -1064,10 +1108,7 @@ impl Client {
 
     /// Fetch crawler status.
     pub async fn crawl_status(&self, uuid: &str) -> Result<CrawlerStatus, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
-        let url = self.build_url(&format!("/crawl/{}/status", uuid), &[])?;
+        let url = self.crawl_url(uuid, &["status"], &[])?;
         let resp = self.send_with_retry(Method::GET, url, None, None).await?;
         let (status, _h, body) = read_response(resp).await?;
         if status != 200 {
@@ -1084,9 +1125,6 @@ impl Client {
         page: u32,
         per_page: u32,
     ) -> Result<CrawlerUrls, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         let page = if page == 0 { 1 } else { page };
         let per_page = if per_page == 0 { 100 } else { per_page };
         let status_hint = status_filter.unwrap_or("visited");
@@ -1097,7 +1135,7 @@ impl Client {
         if let Some(s) = status_filter {
             pairs.push(("status".into(), s.to_string()));
         }
-        let url = self.build_url(&format!("/crawl/{}/urls", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["urls"], &pairs)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             ACCEPT,
@@ -1138,9 +1176,6 @@ impl Client {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<CrawlerContents, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         let mut pairs: Vec<(String, String)> = vec![("formats".into(), format.as_str().into())];
         if let Some(l) = limit {
             pairs.push(("limit".into(), l.to_string()));
@@ -1148,7 +1183,7 @@ impl Client {
         if let Some(o) = offset {
             pairs.push(("offset".into(), o.to_string()));
         }
-        let url = self.build_url(&format!("/crawl/{}/contents", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["contents"], &pairs)?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
@@ -1178,9 +1213,6 @@ impl Client {
         target_url: &str,
         format: crate::enums::CrawlerContentFormat,
     ) -> Result<String, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         if target_url.is_empty() {
             return Err(ScrapflyError::Config(
                 "plain mode requires a single url argument".into(),
@@ -1191,7 +1223,7 @@ impl Client {
             ("url".into(), target_url.into()),
             ("plain".into(), "true".into()),
         ];
-        let url = self.build_url(&format!("/crawl/{}/contents", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["contents"], &pairs)?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
         let resp = self
@@ -1215,9 +1247,6 @@ impl Client {
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
         ScrapflyError,
     > {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         if urls.is_empty() {
             return Err(ScrapflyError::Config("at least one URL is required".into()));
         }
@@ -1234,7 +1263,7 @@ impl Client {
         }
         let format_strs: Vec<&'static str> = formats.iter().map(|f| f.as_str()).collect();
         let pairs: Vec<(String, String)> = vec![("formats".into(), format_strs.join(","))];
-        let url = self.build_url(&format!("/crawl/{}/contents/batch", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["contents", "batch"], &pairs)?;
         let body = urls.join("\n").into_bytes();
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
@@ -1555,10 +1584,7 @@ impl Client {
         &self,
         uuid: &str,
     ) -> Result<CrawlerRefreshState, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
-        let url = self.build_url(&format!("/crawl/{}/refresh", uuid), &[])?;
+        let url = self.crawl_url(uuid, &["refresh"], &[])?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
@@ -1584,9 +1610,6 @@ impl Client {
         uuid: &str,
         settings: &CrawlRefreshSettings,
     ) -> Result<CrawlerRefreshState, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         if settings.enabled.is_none() && settings.interval_seconds.is_none() {
             return Err(ScrapflyError::Config(
                 "set at least one of enabled, interval_seconds".into(),
@@ -1613,7 +1636,7 @@ impl Client {
             body.insert("refresh_interval".into(), serde_json::json!(interval));
         }
 
-        let url = self.build_url(&format!("/crawl/{}/refresh", uuid), &[])?;
+        let url = self.crawl_url(uuid, &["refresh"], &[])?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -1639,14 +1662,11 @@ impl Client {
         uuid: &str,
         limit: Option<u32>,
     ) -> Result<Vec<CrawlerRefreshEntry>, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         let mut pairs: Vec<(String, String)> = Vec::new();
         if let Some(limit) = limit {
             pairs.push(("limit".into(), limit.to_string()));
         }
-        let url = self.build_url(&format!("/crawl/{}/refresh/history", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["refresh", "history"], &pairs)?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
@@ -1661,10 +1681,7 @@ impl Client {
 
     /// Cancel a crawler job.
     pub async fn crawl_cancel(&self, uuid: &str) -> Result<(), ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
-        let url = self.build_url(&format!("/crawl/{}/cancel", uuid), &[])?;
+        let url = self.crawl_url(uuid, &["cancel"], &[])?;
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
@@ -1686,11 +1703,8 @@ impl Client {
         uuid: &str,
         artifact_type: CrawlerArtifactType,
     ) -> Result<CrawlerArtifact, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
         let pairs: Vec<(String, String)> = vec![("type".into(), artifact_type.as_str().into())];
-        let url = self.build_url(&format!("/crawl/{}/artifact", uuid), &pairs)?;
+        let url = self.crawl_url(uuid, &["artifact"], &pairs)?;
         let mut headers = HeaderMap::new();
         // HAR is plain JSON — asking for `application/gzip` makes the server
         // gzip-wrap it, and reqwest can't auto-decode it without a matching

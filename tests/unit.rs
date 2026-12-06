@@ -804,9 +804,6 @@ async fn crawl_refresh_rejects_bad_input_before_any_request() {
         .build()
         .expect("client");
 
-    let err = client.crawl_refresh_now("").await.err();
-    assert!(matches!(err, Some(ScrapflyError::Config(_))));
-
     let empty = CrawlRefreshSettings::default();
     let err = client.crawl_refresh_settings("abc", &empty).await.err();
     assert!(matches!(err, Some(ScrapflyError::Config(_))));
@@ -816,9 +813,6 @@ async fn crawl_refresh_rejects_bad_input_before_any_request() {
         ..Default::default()
     };
     let err = client.crawl_refresh_settings("abc", &too_short).await.err();
-    assert!(matches!(err, Some(ScrapflyError::Config(_))));
-
-    let err = client.crawl_refresh_history("", None).await.err();
     assert!(matches!(err, Some(ScrapflyError::Config(_))));
 
     // A well-formed patch gets past validation and fails on transport.
@@ -3267,26 +3261,37 @@ fn axtree_format_and_crawler_content_format() {
 }
 
 /// A key with the characters a query must escape, and its escaped form.
-const CLOUD_BROWSER_KEY: (&str, &str) = ("__API+KEY/1=__", "__API%2BKEY%2F1%3D__");
+const ODD_KEY: (&str, &str) = ("__API+KEY/1=__", "__API%2BKEY%2F1%3D__");
 
-/// A Cloud Browser API on 127.0.0.1 that takes one request, answers `body` with a 200, and hands back the raw request.
-async fn cloud_browser_api_once(body: &'static str) -> (Client, tokio::task::JoinHandle<String>) {
+/// An API on 127.0.0.1, the client's API host and Cloud Browser host, that takes one request, answers `body` with a
+/// 200, and hands back the raw request.
+async fn api_once(body: &'static str) -> (Client, tokio::task::JoinHandle<String>) {
+    api_once_at("", "", body).await
+}
+
+/// `api_once` with the API host ending in `api_path` and the Cloud Browser host in `browser_path`.
+async fn api_once_at(
+    api_path: &str,
+    browser_path: &str,
+    body: &'static str,
+) -> (Client, tokio::task::JoinHandle<String>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
     let address = listener.local_addr().expect("addr");
     let server = tokio::spawn(capture_one_request(listener, body));
     let client = Client::builder()
-        .api_key(CLOUD_BROWSER_KEY.0)
-        .cloud_browser_host(format!("http://{address}"))
+        .api_key(ODD_KEY.0)
+        .host(format!("http://{address}{api_path}"))
+        .cloud_browser_host(format!("http://{address}{browser_path}"))
         .build()
         .expect("client");
     (client, server)
 }
 
 /// The raw request starts with `METHOD PATH?key=KEY`, then `rest`, then ` HTTP/1.1`, and carries the SDK's user agent.
-fn assert_cloud_browser_request(raw: &str, method: &str, path: &str, rest: &str) {
-    let line = format!("{method} {path}?key={}{rest} HTTP/1.1", CLOUD_BROWSER_KEY.1);
+fn assert_request(raw: &str, method: &str, path: &str, rest: &str) {
+    let line = format!("{method} {path}?key={}{rest} HTTP/1.1", ODD_KEY.1);
     assert!(raw.starts_with(&line), "want {line}, raw: {raw}");
     assert!(
         raw.to_ascii_lowercase()
@@ -3298,7 +3303,7 @@ fn assert_cloud_browser_request(raw: &str, method: &str, path: &str, rest: &str)
 /// Each call sends its method to the path of its id, escaped: the ids hold a space, a slash and a question mark.
 #[tokio::test]
 async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
-    let (client, server) = cloud_browser_api_once(concat!(
+    let (client, server) = api_once(concat!(
         r#"{"session_id":"checkout flow/1","run_id":"run-1","proxy_pool":"datacenter","#,
         r#""start_time":"2026-12-06T10:00:00Z","runtime_ms":4200,"timeout":900,"attached_by":"playwright","#,
         r#""attached_at":"2026-12-06T10:00:01Z","env":"LIVE","project":"default","annotations":{"team":"growth"},"#,
@@ -3311,7 +3316,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_session("checkout flow/1")
         .await
         .expect("session");
-    assert_cloud_browser_request(
+    assert_request(
         &server.await.expect("server"),
         "GET",
         "/session/checkout%20flow%2F1",
@@ -3343,7 +3348,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         }
     );
 
-    let (client, server) = cloud_browser_api_once(concat!(
+    let (client, server) = api_once(concat!(
         r#"{"session_id":"plain","run_id":"run-3","proxy_pool":"datacenter","start_time":"2026-12-06T10:00:00Z","#,
         r#""runtime_ms":1,"timeout":900,"attached_at":"0001-01-01T00:00:00Z","stop_url":"/run/run-3/stop","#,
         r#""bandwidth_up":0,"bandwidth_down":0}"#,
@@ -3353,7 +3358,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_session("plain")
         .await
         .expect("session with its optional keys left out");
-    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/session/plain", "");
+    assert_request(&server.await.expect("server"), "GET", "/session/plain", "");
     assert_eq!(
         plain,
         scrapfly_sdk::CloudBrowserSession {
@@ -3369,7 +3374,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         }
     );
 
-    let (client, server) = cloud_browser_api_once(concat!(
+    let (client, server) = api_once(concat!(
         r#"{"run_id":"run/1?x","state":"finished","start_time":"2026-12-06T10:00:00Z","#,
         r#""end_time":"2026-12-06T10:00:31Z","runtime_ms":31000,"bandwidth_up":1,"bandwidth_down":2,"#,
         r#""proxy_pool":"residential","session_id":"checkout flow/1","success":true,"api_credits":12,"#,
@@ -3380,7 +3385,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_run_info("run/1?x")
         .await
         .expect("run info");
-    assert_cloud_browser_request(
+    assert_request(
         &server.await.expect("server"),
         "GET",
         "/run/run%2F1%3Fx/info",
@@ -3406,7 +3411,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         }
     );
 
-    let (client, server) = cloud_browser_api_once(
+    let (client, server) = api_once(
         r#"{"run_id":"run-2","state":"finished","success":false,"error_code":"ERR::BROWSER::SESSION_TIMEOUT"}"#,
     )
     .await;
@@ -3414,7 +3419,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_run_info("run-2")
         .await
         .expect("run info of a failed run");
-    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/run/run-2/info", "");
+    assert_request(&server.await.expect("server"), "GET", "/run/run-2/info", "");
     assert_eq!(
         failed,
         scrapfly_sdk::CloudBrowserRunInfo {
@@ -3425,7 +3430,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         }
     );
 
-    let (client, server) = cloud_browser_api_once(
+    let (client, server) = api_once(
         r#"{"success":true,"run_id":"run/1?x","session_id":"checkout flow/1","message":"Session terminated successfully"}"#,
     )
     .await;
@@ -3433,7 +3438,7 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
         .cloud_browser_run_stop("run/1?x")
         .await
         .expect("run stop");
-    assert_cloud_browser_request(
+    assert_request(
         &server.await.expect("server"),
         "POST",
         "/run/run%2F1%3Fx/stop",
@@ -3451,14 +3456,15 @@ async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
 }
 
 /// An id holding a space, a slash and a question mark, and the one path segment it must become.
-const CLOUD_BROWSER_ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
+const ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
 
 /// A second odd id, a vault item's item id, so that the two ids of its path cannot trade places unseen.
-const CLOUD_BROWSER_ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
+const ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
 
-/// A Cloud Browser call whose URL carries the key, and its ids when it has some.
+/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, or a Crawler API call
+/// whose path carries the crawl's uuid.
 #[derive(Clone, Copy)]
-enum CloudBrowserRestCall {
+enum RestCall {
     Unblock,
     ExtensionList,
     ExtensionGet,
@@ -3483,13 +3489,24 @@ enum CloudBrowserRestCall {
     RunVideo,
     SessionStop,
     Sessions,
+    CrawlStatus,
+    CrawlUrls,
+    CrawlContentsJson,
+    CrawlContentsPlain,
+    CrawlContentsBatch,
+    CrawlRefreshNow,
+    CrawlRefreshSettings,
+    CrawlRefreshHistory,
+    CrawlCancel,
+    CrawlArtifact,
 }
 
-impl CloudBrowserRestCall {
-    /// Sends the call with `id` as its id, and `item_id` as a vault item's item id; returns the error it answered, `None`
-    /// when it went through.
+impl RestCall {
+    /// Sends the call with `id` as its id (a crawl's uuid), and `item_id` as a vault item's item id; returns the error
+    /// it answered, `None` when it went through.
     async fn send(self, client: &Client, id: &str, item_id: &str) -> Option<ScrapflyError> {
         let item = serde_json::json!({"type": "login", "label": "shop", "origin": "https://web-scraping.dev"});
+        let page = "https://web-scraping.dev/products";
         match self {
             Self::Unblock => client
                 .cloud_browser_unblock(&scrapfly_sdk::UnblockConfig {
@@ -3569,16 +3586,65 @@ impl CloudBrowserRestCall {
             Self::RunVideo => client.cloud_browser_video(id).await.err(),
             Self::SessionStop => client.cloud_browser_session_stop(id).await.err(),
             Self::Sessions => client.cloud_browser_sessions().await.err(),
+            Self::CrawlStatus => client.crawl_status(id).await.err(),
+            Self::CrawlUrls => client.crawl_urls(id, None, 1, 10).await.err(),
+            Self::CrawlContentsJson => client
+                .crawl_contents_json(id, CrawlerContentFormat::Markdown, None, None)
+                .await
+                .err(),
+            Self::CrawlContentsPlain => client
+                .crawl_contents_plain(id, page, CrawlerContentFormat::Markdown)
+                .await
+                .err(),
+            Self::CrawlContentsBatch => client
+                .crawl_contents_batch(id, &[page.into()], &[CrawlerContentFormat::Markdown])
+                .await
+                .err(),
+            Self::CrawlRefreshNow => client.crawl_refresh_now(id).await.err(),
+            Self::CrawlRefreshSettings => client
+                .crawl_refresh_settings(
+                    id,
+                    &CrawlRefreshSettings {
+                        enabled: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err(),
+            Self::CrawlRefreshHistory => client.crawl_refresh_history(id, None).await.err(),
+            Self::CrawlCancel => client.crawl_cancel(id).await.err(),
+            Self::CrawlArtifact => client
+                .crawl_artifact(id, scrapfly_sdk::CrawlerArtifactType::Warc)
+                .await
+                .err(),
         }
     }
 }
 
+/// `call`, sent with the odd ids, makes the request `METHOD PATH?key=KEY` then `rest` to `server`.
+async fn assert_sent(
+    call: RestCall,
+    client: &Client,
+    server: tokio::task::JoinHandle<String>,
+    method: &str,
+    path: &str,
+    rest: &str,
+) {
+    let sent = call.send(client, ODD_ID.0, ODD_ITEM_ID.0).await;
+
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap_or_else(|_| panic!("{method} {path}: no request, the call answered {sent:?}"))
+        .expect("server");
+    assert_request(&raw, method, path, rest);
+}
+
 /// Each call puts each id into its path as one escaped segment, and the key into its query escaped.
 #[tokio::test]
-async fn a_cloud_browser_call_escapes_its_ids_and_its_key() {
-    use CloudBrowserRestCall::*;
-    let odd = CLOUD_BROWSER_ODD_ID.1;
-    let item = CLOUD_BROWSER_ODD_ITEM_ID.1;
+async fn a_call_escapes_its_ids_and_its_key() {
+    use RestCall::*;
+    let odd = ODD_ID.1;
+    let item = ODD_ITEM_ID.1;
     // The method, the path, and what the query holds after the key.
     let rows = [
         (Unblock, "POST", "/unblock".to_string(), ""),
@@ -3640,29 +3706,90 @@ async fn a_cloud_browser_call_escapes_its_ids_and_its_key() {
         (RunVideo, "GET", format!("/run/{odd}/video"), ""),
         (SessionStop, "POST", format!("/session/{odd}/stop"), ""),
         (Sessions, "GET", "/sessions".to_string(), ""),
+        (CrawlStatus, "GET", format!("/crawl/{odd}/status"), ""),
+        (
+            CrawlUrls,
+            "GET",
+            format!("/crawl/{odd}/urls"),
+            "&page=1&per_page=10",
+        ),
+        (
+            CrawlContentsJson,
+            "GET",
+            format!("/crawl/{odd}/contents"),
+            "&formats=markdown",
+        ),
+        (
+            CrawlContentsPlain,
+            "GET",
+            format!("/crawl/{odd}/contents"),
+            "&formats=markdown&url=https%3A%2F%2Fweb-scraping.dev%2Fproducts&plain=true",
+        ),
+        (
+            CrawlContentsBatch,
+            "POST",
+            format!("/crawl/{odd}/contents/batch"),
+            "&formats=markdown",
+        ),
+        (CrawlRefreshNow, "POST", format!("/crawl/{odd}/refresh"), ""),
+        (
+            CrawlRefreshSettings,
+            "PATCH",
+            format!("/crawl/{odd}/refresh"),
+            "",
+        ),
+        (
+            CrawlRefreshHistory,
+            "GET",
+            format!("/crawl/{odd}/refresh/history"),
+            "",
+        ),
+        (CrawlCancel, "POST", format!("/crawl/{odd}/cancel"), ""),
+        (
+            CrawlArtifact,
+            "GET",
+            format!("/crawl/{odd}/artifact"),
+            "&type=warc",
+        ),
     ];
     for (call, method, path, rest) in rows {
-        let (client, server) = cloud_browser_api_once("{}").await;
+        let (client, server) = api_once("{}").await;
 
-        let sent = call
-            .send(&client, CLOUD_BROWSER_ODD_ID.0, CLOUD_BROWSER_ODD_ITEM_ID.0)
-            .await;
+        assert_sent(call, &client, server, method, &path, rest).await;
+    }
+}
 
-        let raw = tokio::time::timeout(std::time::Duration::from_secs(5), server)
-            .await
-            .unwrap_or_else(|_| panic!("{method} {path}: no request, the call answered {sent:?}"))
-            .expect("server");
-        assert_cloud_browser_request(&raw, method, &path, rest);
+/// A crawl call goes under the API host's path and a Cloud Browser call under its own host's, with or without a slash
+/// at the end of either.
+#[tokio::test]
+async fn a_call_keeps_the_path_of_its_host() {
+    use RestCall::*;
+    let odd = ODD_ID.1;
+    // The API host's path, the Cloud Browser host's, and the prefix each puts before a call's path.
+    for (api_path, browser_path, api, browser) in [
+        ("/", "/", "", ""),
+        ("/api", "/browser", "/api", "/browser"),
+        ("/api/", "/browser/", "/api", "/browser"),
+    ] {
+        for (call, path) in [
+            (CrawlStatus, format!("{api}/crawl/{odd}/status")),
+            (ExtensionGet, format!("{browser}/extension/{odd}")),
+        ] {
+            let (client, server) = api_once_at(api_path, browser_path, "{}").await;
+
+            assert_sent(call, &client, server, "GET", &path, "").await;
+        }
     }
 }
 
 /// An empty id, `.` or `..` would name another route: each call refuses it before any request.
 #[tokio::test]
-async fn a_cloud_browser_call_refuses_an_id_that_is_no_path_segment() {
-    // The host is unreachable on purpose: a request would fail with a
+async fn a_call_refuses_an_id_that_is_no_path_segment() {
+    // The hosts are unreachable on purpose: a request would fail with a
     // transport error, so a Config error proves nothing was sent.
     let client = Client::builder()
         .api_key("scp-live-key")
+        .host("http://127.0.0.1:1")
         .cloud_browser_host("http://127.0.0.1:1")
         .build()
         .expect("client");
@@ -3674,7 +3801,7 @@ async fn a_cloud_browser_call_refuses_an_id_that_is_no_path_segment() {
             ("run stop", client.cloud_browser_run_stop(id).await.err()),
         ];
         // Every other call with an id; a vault item's two ids each in turn.
-        use CloudBrowserRestCall::*;
+        use RestCall::*;
         for (name, call) in [
             ("extension get", ExtensionGet),
             ("extension delete", ExtensionDelete),
@@ -3692,6 +3819,16 @@ async fn a_cloud_browser_call_refuses_an_id_that_is_no_path_segment() {
             ("run playback", RunPlayback),
             ("run video", RunVideo),
             ("session stop", SessionStop),
+            ("crawl status", CrawlStatus),
+            ("crawl urls", CrawlUrls),
+            ("crawl contents as JSON", CrawlContentsJson),
+            ("crawl contents as plain text", CrawlContentsPlain),
+            ("crawl contents batch", CrawlContentsBatch),
+            ("crawl refresh now", CrawlRefreshNow),
+            ("crawl refresh settings", CrawlRefreshSettings),
+            ("crawl refresh history", CrawlRefreshHistory),
+            ("crawl cancel", CrawlCancel),
+            ("crawl artifact", CrawlArtifact),
         ] {
             rows.push((name, call.send(&client, id, "item-1").await));
         }

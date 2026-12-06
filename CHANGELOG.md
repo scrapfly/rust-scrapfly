@@ -29,6 +29,11 @@
   to three times, and a call that went through then answered as a second call: a create made a second vault or item, a
   delete, link or unlink answered 404 or 409, a rotate refused the old key with 400, a sync answered 409 or ran a second
   sync, and an upload answered as an update.
+- The Crawler API calls put the crawl's uuid into the URL path as one percent-encoded segment: `crawl_status`,
+  `crawl_urls`, `crawl_contents_json`, `crawl_contents_plain`, `crawl_contents_batch`, `crawl_refresh_now`,
+  `crawl_refresh_settings`, `crawl_refresh_history`, `crawl_cancel` and `crawl_artifact`. A uuid holding `/`, `?` or `#`
+  reached another route, or moved the rest of the path into the query or the fragment. A uuid of `.` or `..` is refused
+  before any request.
 
 ## 2.0.0 (2026-12-04)
 
