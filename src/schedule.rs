@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
 
 use crate::client::Client;
 use crate::error::{from_response, ScrapflyError};
@@ -221,8 +222,8 @@ impl Client {
 
     /// Return a schedule by id (works across all kinds).
     pub async fn get_schedule(&self, id: &str) -> Result<Schedule, ScrapflyError> {
-        let path = format!("/schedules/{}", url_path_escape(id));
-        self.schedule_request_json::<Schedule>(Method::GET, &path, &[], None)
+        let url = self.schedule_url(id, &[])?;
+        self.schedule_request_json::<Schedule>(Method::GET, url, None)
             .await
     }
 
@@ -292,41 +293,47 @@ impl Client {
         id: &str,
         request: &UpdateScheduleRequest,
     ) -> Result<Schedule, ScrapflyError> {
-        let path = format!("/schedules/{}", url_path_escape(id));
+        let url = self.schedule_url(id, &[])?;
         let body = serde_json::to_vec(request)?;
-        self.schedule_request_json::<Schedule>(Method::PATCH, &path, &[], Some(body))
+        self.schedule_request_json::<Schedule>(Method::PATCH, url, Some(body))
             .await
     }
 
     /// Cancel a schedule. Cancellation is terminal (returns no body).
     pub async fn cancel_schedule(&self, id: &str) -> Result<(), ScrapflyError> {
-        let path = format!("/schedules/{}", url_path_escape(id));
-        self.schedule_request_empty(Method::DELETE, &path, &[], None)
-            .await
+        let url = self.schedule_url(id, &[])?;
+        self.schedule_request_empty(Method::DELETE, url, None).await
     }
 
     /// Pause an active schedule. A schedule that is not active is refused with a 409.
     pub async fn pause_schedule(&self, id: &str) -> Result<Schedule, ScrapflyError> {
-        let path = format!("/schedules/{}/pause", url_path_escape(id));
-        self.schedule_request_json::<Schedule>(Method::POST, &path, &[], None)
+        let url = self.schedule_url(id, &["pause"])?;
+        self.schedule_request_json::<Schedule>(Method::POST, url, None)
             .await
     }
 
     /// Resume a paused schedule. A schedule that is not paused, or has no fire left, is refused with a 409.
     pub async fn resume_schedule(&self, id: &str) -> Result<Schedule, ScrapflyError> {
-        let path = format!("/schedules/{}/resume", url_path_escape(id));
-        self.schedule_request_json::<Schedule>(Method::POST, &path, &[], None)
+        let url = self.schedule_url(id, &["resume"])?;
+        self.schedule_request_json::<Schedule>(Method::POST, url, None)
             .await
     }
 
     /// Fire a schedule immediately, regardless of `next_scheduled_date`.
     pub async fn execute_schedule(&self, id: &str) -> Result<Schedule, ScrapflyError> {
-        let path = format!("/schedules/{}/execute", url_path_escape(id));
-        self.schedule_request_json::<Schedule>(Method::POST, &path, &[], None)
+        let url = self.schedule_url(id, &["execute"])?;
+        self.schedule_request_json::<Schedule>(Method::POST, url, None)
             .await
     }
 
     // ---- internals ------------------------------------------------------
+
+    /// The URL of the schedule `id` then `tail` under the API host, with the key in its query.
+    fn schedule_url(&self, id: &str, tail: &[&str]) -> Result<Url, ScrapflyError> {
+        let mut segments = vec!["schedules", Self::path_id("schedule id", id)?];
+        segments.extend_from_slice(tail);
+        self.path_url(self.host(), &segments, &[])
+    }
 
     async fn create_schedule_inner(
         &self,
@@ -362,7 +369,8 @@ impl Client {
             body.insert("notes".into(), Value::String(n.clone()));
         }
         let payload = serde_json::to_vec(&Value::Object(body))?;
-        self.schedule_request_json::<Schedule>(Method::POST, path, &[], Some(payload))
+        let url = self.build_url_public(path, &[])?;
+        self.schedule_request_json::<Schedule>(Method::POST, url, Some(payload))
             .await
     }
 
@@ -380,18 +388,18 @@ impl Client {
                 query.push(("kind".into(), k.clone()));
             }
         }
-        self.schedule_request_json::<Vec<Schedule>>(Method::GET, path, &query, None)
+        let url = self.build_url_public(path, &query)?;
+        self.schedule_request_json::<Vec<Schedule>>(Method::GET, url, None)
             .await
     }
 
     async fn schedule_request_json<T: for<'de> serde::Deserialize<'de>>(
         &self,
         method: Method,
-        path: &str,
-        query: &[(String, String)],
+        url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<T, ScrapflyError> {
-        let (status, body_bytes) = self.schedule_send(method, path, query, body).await?;
+        let (status, body_bytes) = self.schedule_send(method, url, body).await?;
         if status == 204 {
             return Err(ScrapflyError::Config(
                 "schedule endpoint returned 204 but a JSON body was expected".into(),
@@ -406,11 +414,10 @@ impl Client {
     async fn schedule_request_empty(
         &self,
         method: Method,
-        path: &str,
-        query: &[(String, String)],
+        url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<(), ScrapflyError> {
-        let (status, body_bytes) = self.schedule_send(method, path, query, body).await?;
+        let (status, body_bytes) = self.schedule_send(method, url, body).await?;
         if status >= 400 {
             return Err(from_response(status, &body_bytes, 0, false));
         }
@@ -420,11 +427,9 @@ impl Client {
     async fn schedule_send(
         &self,
         method: Method,
-        path: &str,
-        query: &[(String, String)],
+        url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<(u16, bytes::Bytes), ScrapflyError> {
-        let url = self.build_url_public(path, query)?;
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -447,20 +452,4 @@ impl Client {
 
 fn map_to_object(map: HashMap<String, Value>) -> serde_json::Map<String, Value> {
     map.into_iter().collect()
-}
-
-// url_path_escape is a minimal percent-encoder for path segments. We escape
-// the chars that would corrupt a URL (`/?#`, whitespace, control chars).
-// Server-issued IDs are UUIDs in practice; this exists for defense.
-fn url_path_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
 }

@@ -34,6 +34,9 @@
   `crawl_refresh_settings`, `crawl_refresh_history`, `crawl_cancel` and `crawl_artifact`. A uuid holding `/`, `?` or `#`
   reached another route, or moved the rest of the path into the query or the fragment. A uuid of `.` or `..` is refused
   before any request.
+- The schedule calls refuse an empty schedule id, `.` or `..` before any request: `get_schedule`, `update_schedule`,
+  `cancel_schedule`, `pause_schedule`, `resume_schedule` and `execute_schedule`. Such an id reached another route, with
+  the call's method.
 
 ## 2.0.0 (2026-12-04)
 

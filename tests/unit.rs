@@ -3461,8 +3461,8 @@ const ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
 /// A second odd id, a vault item's item id, so that the two ids of its path cannot trade places unseen.
 const ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
 
-/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, or a Crawler API call
-/// whose path carries the crawl's uuid.
+/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, a Crawler API call whose
+/// path carries the crawl's uuid, or a schedule call whose path carries the schedule's id.
 #[derive(Clone, Copy)]
 enum RestCall {
     Unblock,
@@ -3499,11 +3499,24 @@ enum RestCall {
     CrawlRefreshHistory,
     CrawlCancel,
     CrawlArtifact,
+    ScheduleGet,
+    ScheduleUpdate,
+    ScheduleCancel,
+    SchedulePause,
+    ScheduleResume,
+    ScheduleExecute,
+    ScheduleCreateScrape,
+    ScheduleCreateScreenshot,
+    ScheduleCreateCrawler,
+    ScheduleList,
+    ScheduleListScrape,
+    ScheduleListScreenshot,
+    ScheduleListCrawler,
 }
 
 impl RestCall {
-    /// Sends the call with `id` as its id (a crawl's uuid), and `item_id` as a vault item's item id; returns the error
-    /// it answered, `None` when it went through.
+    /// Sends the call with `id` as its id (a crawl's uuid, a schedule's id), and `item_id` as a vault item's item id;
+    /// returns the error it answered, `None` when it went through.
     async fn send(self, client: &Client, id: &str, item_id: &str) -> Option<ScrapflyError> {
         let item = serde_json::json!({"type": "login", "label": "shop", "origin": "https://web-scraping.dev"});
         let page = "https://web-scraping.dev/products";
@@ -3617,6 +3630,48 @@ impl RestCall {
                 .crawl_artifact(id, scrapfly_sdk::CrawlerArtifactType::Warc)
                 .await
                 .err(),
+            Self::ScheduleGet => client.get_schedule(id).await.err(),
+            Self::ScheduleUpdate => client
+                .update_schedule(id, &scrapfly_sdk::UpdateScheduleRequest::default())
+                .await
+                .err(),
+            Self::ScheduleCancel => client.cancel_schedule(id).await.err(),
+            Self::SchedulePause => client.pause_schedule(id).await.err(),
+            Self::ScheduleResume => client.resume_schedule(id).await.err(),
+            Self::ScheduleExecute => client.execute_schedule(id).await.err(),
+            Self::ScheduleCreateScrape => client
+                .create_scrape_schedule(
+                    std::collections::HashMap::new(),
+                    &scrapfly_sdk::CreateScheduleRequest::default(),
+                )
+                .await
+                .err(),
+            Self::ScheduleCreateScreenshot => client
+                .create_screenshot_schedule(
+                    std::collections::HashMap::new(),
+                    &scrapfly_sdk::CreateScheduleRequest::default(),
+                )
+                .await
+                .err(),
+            Self::ScheduleCreateCrawler => client
+                .create_crawler_schedule(
+                    std::collections::HashMap::new(),
+                    &scrapfly_sdk::CreateScheduleRequest::default(),
+                )
+                .await
+                .err(),
+            Self::ScheduleList => client
+                .list_schedules(Some(&scrapfly_sdk::ListSchedulesOptions {
+                    status: Some("ACTIVE".into()),
+                    kind: Some("api.scrape".into()),
+                }))
+                .await
+                .err(),
+            Self::ScheduleListScrape => client.list_scrape_schedules(Some("PAUSED")).await.err(),
+            Self::ScheduleListScreenshot => {
+                client.list_screenshot_schedules(Some("PAUSED")).await.err()
+            }
+            Self::ScheduleListCrawler => client.list_crawler_schedules(Some("PAUSED")).await.err(),
         }
     }
 }
@@ -3751,6 +3806,64 @@ async fn a_call_escapes_its_ids_and_its_key() {
             format!("/crawl/{odd}/artifact"),
             "&type=warc",
         ),
+        (ScheduleGet, "GET", format!("/schedules/{odd}"), ""),
+        (ScheduleUpdate, "PATCH", format!("/schedules/{odd}"), ""),
+        (ScheduleCancel, "DELETE", format!("/schedules/{odd}"), ""),
+        (SchedulePause, "POST", format!("/schedules/{odd}/pause"), ""),
+        (
+            ScheduleResume,
+            "POST",
+            format!("/schedules/{odd}/resume"),
+            "",
+        ),
+        (
+            ScheduleExecute,
+            "POST",
+            format!("/schedules/{odd}/execute"),
+            "",
+        ),
+        (
+            ScheduleCreateScrape,
+            "POST",
+            "/scrape/schedules".to_string(),
+            "",
+        ),
+        (
+            ScheduleCreateScreenshot,
+            "POST",
+            "/screenshot/schedules".to_string(),
+            "",
+        ),
+        (
+            ScheduleCreateCrawler,
+            "POST",
+            "/crawl/schedules".to_string(),
+            "",
+        ),
+        (
+            ScheduleList,
+            "GET",
+            "/schedules".to_string(),
+            "&status=ACTIVE&kind=api.scrape",
+        ),
+        (
+            ScheduleListScrape,
+            "GET",
+            "/scrape/schedules".to_string(),
+            "&status=PAUSED",
+        ),
+        (
+            ScheduleListScreenshot,
+            "GET",
+            "/screenshot/schedules".to_string(),
+            "&status=PAUSED",
+        ),
+        (
+            ScheduleListCrawler,
+            "GET",
+            "/crawl/schedules".to_string(),
+            "&status=PAUSED",
+        ),
     ];
     for (call, method, path, rest) in rows {
         let (client, server) = api_once("{}").await;
@@ -3773,6 +3886,7 @@ async fn a_call_keeps_the_path_of_its_host() {
     ] {
         for (call, path) in [
             (CrawlStatus, format!("{api}/crawl/{odd}/status")),
+            (ScheduleGet, format!("{api}/schedules/{odd}")),
             (ExtensionGet, format!("{browser}/extension/{odd}")),
         ] {
             let (client, server) = api_once_at(api_path, browser_path, "{}").await;
@@ -3829,6 +3943,12 @@ async fn a_call_refuses_an_id_that_is_no_path_segment() {
             ("crawl refresh history", CrawlRefreshHistory),
             ("crawl cancel", CrawlCancel),
             ("crawl artifact", CrawlArtifact),
+            ("schedule get", ScheduleGet),
+            ("schedule update", ScheduleUpdate),
+            ("schedule cancel", ScheduleCancel),
+            ("schedule pause", SchedulePause),
+            ("schedule resume", ScheduleResume),
+            ("schedule execute", ScheduleExecute),
         ] {
             rows.push((name, call.send(&client, id, "item-1").await));
         }
