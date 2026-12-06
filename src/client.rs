@@ -2571,6 +2571,7 @@ mod timeout_tests {
     #[derive(Clone, Copy)]
     enum CloudBrowserCall {
         Unblock,
+        SessionStop,
         RunStop,
         SessionRead,
         RunInfoRead,
@@ -2587,6 +2588,10 @@ mod timeout_tests {
                     })
                     .await
                     .unwrap_err(),
+                Self::SessionStop => client
+                    .cloud_browser_session_stop("checkout-flow")
+                    .await
+                    .unwrap_err(),
                 Self::RunStop => client.cloud_browser_run_stop("run-1").await.unwrap_err(),
                 Self::SessionRead => client
                     .cloud_browser_session("checkout-flow")
@@ -2597,8 +2602,8 @@ mod timeout_tests {
         }
     }
 
-    /// A call whose replay is not free (an unblock, a run stop) is sent once; a read is tried again on a 5xx and on a
-    /// closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
+    /// A call whose replay is not free (an unblock, a session stop, a run stop) is sent once; a read is tried again on a
+    /// 5xx and on a closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
     #[tokio::test(start_paused = true)]
     async fn a_cloud_browser_call_is_sent_as_often_as_its_replay_allows() {
         use CloudBrowserCall::*;
@@ -2628,6 +2633,20 @@ mod timeout_tests {
             (
                 "an unblock, a connection closed",
                 Unblock,
+                Answer::Close,
+                1,
+                None,
+            ),
+            (
+                "a session stop, a bad gateway",
+                SessionStop,
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                1,
+                Some((502, "")),
+            ),
+            (
+                "a session stop, a connection closed",
+                SessionStop,
                 Answer::Close,
                 1,
                 None,

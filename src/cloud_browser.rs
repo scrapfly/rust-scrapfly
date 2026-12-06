@@ -1250,14 +1250,14 @@ impl Client {
         }
     }
 
-    /// Terminate a Cloud Browser session.
+    /// Terminate a Cloud Browser session. It is sent once: a stop that went through answers 404 when it is sent again.
     pub async fn cloud_browser_session_stop(&self, session_id: &str) -> Result<(), ScrapflyError> {
         let url = self.cloud_browser_rest_url(&[
             "session",
             Self::cloud_browser_id("session_id", session_id)?,
             "stop",
         ])?;
-        let resp = self.send_with_retry(Method::POST, url, None, None).await?;
+        let resp = self.send_once(Method::POST, url, None, None).await?;
         let status = resp.status().as_u16();
         if status != 200 {
             let body = resp.bytes().await.map_err(ScrapflyError::from)?;
