@@ -275,10 +275,10 @@ pub struct UnblockConfig {
     /// and disables auto-close on disconnect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Navigation timeout.
+    /// Navigation timeout in seconds (max 300).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u32>,
-    /// Browser session timeout.
+    /// Browser session timeout in seconds (60 to 1800).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_timeout: Option<u32>,
     /// Enable MCP support in the browser.

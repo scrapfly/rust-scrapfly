@@ -6,6 +6,8 @@
 
 - `Client::cloud_browser_unblock` sends `POST /unblock` once. A 5xx answer or a dropped connection is returned to the
   caller, who decides whether to call again; it was sent again up to three times.
+- `UnblockConfig`'s `timeout` and `browser_timeout` documentation gives their unit and limits: seconds, `timeout` at
+  most 300, `browser_timeout` from 60 to 1800.
 
 ## 2.0.0 (2026-12-04)
 
