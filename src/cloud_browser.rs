@@ -1,7 +1,10 @@
 //! Cloud Browser API — port of `sdk/go/cloud_browser.go`.
 
+use std::collections::HashMap;
+
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::{Method, Url};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
@@ -305,6 +308,101 @@ pub struct UnblockResult {
     /// MCP endpoint (only when enable_mcp was set).
     #[serde(default)]
     pub mcp_endpoint: String,
+}
+
+/// One running Cloud Browser session, as [`Client::cloud_browser_session`] returns it.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CloudBrowserSession {
+    /// Session id, as the client named it when it connected.
+    pub session_id: String,
+    /// Run id of the session's current connection.
+    pub run_id: String,
+    /// Proxy pool of the session.
+    pub proxy_pool: String,
+    /// Start of the session (RFC 3339).
+    pub start_time: String,
+    /// Time the session has run, in milliseconds.
+    pub runtime_ms: i64,
+    /// Session timeout, in seconds.
+    pub timeout: i64,
+    /// Who is attached to the session, when someone is.
+    pub attached_by: String,
+    /// When they attached (RFC 3339): `0001-01-01T00:00:00Z` when no one did.
+    pub attached_at: String,
+    /// Environment of the key.
+    pub env: String,
+    /// Project of the key.
+    pub project: String,
+    /// Annotations set when the session started.
+    pub annotations: HashMap<String, String>,
+    /// Path that stops the run: `/run/{run_id}/stop`.
+    pub stop_url: String,
+    /// MCP endpoint (only when enable_mcp was set).
+    pub mcp_endpoint: String,
+    /// Whether VNC was enabled.
+    pub vnc_enabled: bool,
+    /// Whether WebRTC streaming was enabled.
+    pub rtc_enabled: bool,
+    /// VNC password of the session, in the salted form `<project_salt>-<vnc_password>`
+    /// that [`Client::cloud_browser_vnc_password`] builds.
+    pub vnc_password: String,
+    /// WebRTC user name.
+    pub rtc_username: String,
+    /// WebRTC password.
+    pub rtc_password: String,
+    /// Bytes sent by the session so far.
+    pub bandwidth_up: i64,
+    /// Bytes received by the session so far.
+    pub bandwidth_down: i64,
+}
+
+/// A Cloud Browser run, as [`Client::cloud_browser_run_info`] returns it. A running run answers its cost so far.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CloudBrowserRunInfo {
+    /// Run id.
+    pub run_id: String,
+    /// `running` or `finished`.
+    pub state: String,
+    /// Start of the run (RFC 3339).
+    pub start_time: String,
+    /// End of the run (RFC 3339): `0001-01-01T00:00:00Z` while it runs.
+    pub end_time: String,
+    /// Time the run took, in milliseconds.
+    pub runtime_ms: u64,
+    /// Bytes sent.
+    pub bandwidth_up: u64,
+    /// Bytes received.
+    pub bandwidth_down: u64,
+    /// Proxy pool of the run.
+    pub proxy_pool: String,
+    /// Session id of the run.
+    pub session_id: String,
+    /// Whether the run succeeded.
+    pub success: bool,
+    /// Error code of a failed run.
+    pub error_code: String,
+    /// API credits the run costs.
+    pub api_credits: u64,
+    /// URLs the run navigated to.
+    pub navigated_urls: Vec<String>,
+    /// First URL the run navigated to.
+    pub first_url: String,
+}
+
+/// The answer to [`Client::cloud_browser_run_stop`].
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct CloudBrowserStopResult {
+    /// Whether the run was stopped.
+    pub success: bool,
+    /// Run id.
+    pub run_id: String,
+    /// Session id of the run.
+    pub session_id: String,
+    /// Message of the API.
+    pub message: String,
 }
 
 impl Client {
@@ -1295,5 +1393,80 @@ impl Client {
             return Err(from_response(status, &body, 0, false));
         }
         Ok(body.to_vec())
+    }
+
+    /// Get one running Cloud Browser session of the key's project and environment.
+    pub async fn cloud_browser_session(
+        &self,
+        session_id: &str,
+    ) -> Result<CloudBrowserSession, ScrapflyError> {
+        let url = self.cloud_browser_rest_url(&[
+            "session",
+            Self::cloud_browser_id("session_id", session_id)?,
+        ])?;
+        let resp = self.send_with_retry(Method::GET, url, None, None).await?;
+        Self::cloud_browser_answer(resp).await
+    }
+
+    /// Get a Cloud Browser run: its state, its time and bandwidth, and the API credits it costs.
+    pub async fn cloud_browser_run_info(
+        &self,
+        run_id: &str,
+    ) -> Result<CloudBrowserRunInfo, ScrapflyError> {
+        let url = self.cloud_browser_rest_url(&[
+            "run",
+            Self::cloud_browser_id("run_id", run_id)?,
+            "info",
+        ])?;
+        let resp = self.send_with_retry(Method::GET, url, None, None).await?;
+        Self::cloud_browser_answer(resp).await
+    }
+
+    /// Stop a Cloud Browser run. It is sent once: a stop that went through answers 404 when it is sent again.
+    pub async fn cloud_browser_run_stop(
+        &self,
+        run_id: &str,
+    ) -> Result<CloudBrowserStopResult, ScrapflyError> {
+        let url = self.cloud_browser_rest_url(&[
+            "run",
+            Self::cloud_browser_id("run_id", run_id)?,
+            "stop",
+        ])?;
+        let resp = self.send_once(Method::POST, url, None, None).await?;
+        Self::cloud_browser_answer(resp).await
+    }
+
+    /// `id` as one segment of a Cloud Browser REST path, refused before any request when it is empty, `.` or `..`:
+    /// the path would name another route.
+    fn cloud_browser_id<'a>(name: &str, id: &'a str) -> Result<&'a str, ScrapflyError> {
+        match id {
+            "" => Err(ScrapflyError::Config(format!("{name} is required"))),
+            "." | ".." => Err(ScrapflyError::Config(format!("{name} {id:?} is not an id"))),
+            _ => Ok(id),
+        }
+    }
+
+    /// The Cloud Browser REST URL of `segments`, each one percent-encoded, with the key in the query.
+    fn cloud_browser_rest_url(&self, segments: &[&str]) -> Result<Url, ScrapflyError> {
+        let mut url = Url::parse(&rest_base(self.cloud_browser_host()))
+            .map_err(|e| ScrapflyError::Config(format!("invalid cloud browser host: {}", e)))?;
+        url.path_segments_mut()
+            .map_err(|_| ScrapflyError::Config("invalid cloud browser host".into()))?
+            .pop_if_empty()
+            .extend(segments);
+        url.query_pairs_mut().append_pair("key", self.api_key());
+        Ok(url)
+    }
+
+    /// The 200 answer of a Cloud Browser REST call, decoded; any other status as its error.
+    async fn cloud_browser_answer<T: DeserializeOwned>(
+        resp: reqwest::Response,
+    ) -> Result<T, ScrapflyError> {
+        let status = resp.status().as_u16();
+        let body = resp.bytes().await.map_err(ScrapflyError::from)?;
+        if status != 200 {
+            return Err(from_response(status, &body, 0, false));
+        }
+        Ok(serde_json::from_slice(&body)?)
     }
 }

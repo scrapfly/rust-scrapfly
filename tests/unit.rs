@@ -3265,3 +3265,210 @@ fn axtree_format_and_crawler_content_format() {
     let body: serde_json::Value = serde_json::from_slice(&raw).expect("parse json");
     assert_eq!(body["content_formats"], serde_json::json!(["axtree"]));
 }
+
+/// A key with the characters a query must escape, and its escaped form.
+const CLOUD_BROWSER_KEY: (&str, &str) = ("__API+KEY/1=__", "__API%2BKEY%2F1%3D__");
+
+/// A Cloud Browser API on 127.0.0.1 that takes one request, answers `body` with a 200, and hands back the raw request.
+async fn cloud_browser_api_once(body: &'static str) -> (Client, tokio::task::JoinHandle<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let server = tokio::spawn(capture_one_request(listener, body));
+    let client = Client::builder()
+        .api_key(CLOUD_BROWSER_KEY.0)
+        .cloud_browser_host(format!("http://{address}"))
+        .build()
+        .expect("client");
+    (client, server)
+}
+
+/// The raw request starts with `METHOD PATH?key=KEY HTTP/1.1` and carries the SDK's user agent.
+fn assert_cloud_browser_request(raw: &str, method: &str, path: &str) {
+    let line = format!("{method} {path}?key={} HTTP/1.1", CLOUD_BROWSER_KEY.1);
+    assert!(raw.starts_with(&line), "want {line}, raw: {raw}");
+    assert!(
+        raw.to_ascii_lowercase()
+            .contains("\r\nuser-agent: scrapfly-rust-sdk\r\n"),
+        "raw: {raw}"
+    );
+}
+
+/// Each call sends its method to the path of its id, escaped: the ids hold a space, a slash and a question mark.
+#[tokio::test]
+async fn a_cloud_browser_call_sends_its_method_to_the_path_of_its_id() {
+    let (client, server) = cloud_browser_api_once(concat!(
+        r#"{"session_id":"checkout flow/1","run_id":"run-1","proxy_pool":"datacenter","#,
+        r#""start_time":"2026-12-06T10:00:00Z","runtime_ms":4200,"timeout":900,"attached_by":"playwright","#,
+        r#""attached_at":"2026-12-06T10:00:01Z","env":"LIVE","project":"default","annotations":{"team":"growth"},"#,
+        r#""stop_url":"/run/run-1/stop","mcp_endpoint":"/mcp/run-1","vnc_enabled":true,"rtc_enabled":true,"#,
+        r#""vnc_password":"vnc-secret","rtc_username":"rtc-user","rtc_password":"rtc-secret","#,
+        r#""bandwidth_up":10,"bandwidth_down":20}"#,
+    ))
+    .await;
+    let session = client
+        .cloud_browser_session("checkout flow/1")
+        .await
+        .expect("session");
+    assert_cloud_browser_request(
+        &server.await.expect("server"),
+        "GET",
+        "/session/checkout%20flow%2F1",
+    );
+    assert_eq!(
+        session,
+        scrapfly_sdk::CloudBrowserSession {
+            session_id: "checkout flow/1".into(),
+            run_id: "run-1".into(),
+            proxy_pool: "datacenter".into(),
+            start_time: "2026-12-06T10:00:00Z".into(),
+            runtime_ms: 4200,
+            timeout: 900,
+            attached_by: "playwright".into(),
+            attached_at: "2026-12-06T10:00:01Z".into(),
+            env: "LIVE".into(),
+            project: "default".into(),
+            annotations: [("team".to_string(), "growth".to_string())].into(),
+            stop_url: "/run/run-1/stop".into(),
+            mcp_endpoint: "/mcp/run-1".into(),
+            vnc_enabled: true,
+            rtc_enabled: true,
+            vnc_password: "vnc-secret".into(),
+            rtc_username: "rtc-user".into(),
+            rtc_password: "rtc-secret".into(),
+            bandwidth_up: 10,
+            bandwidth_down: 20,
+        }
+    );
+
+    let (client, server) = cloud_browser_api_once(concat!(
+        r#"{"session_id":"plain","run_id":"run-3","proxy_pool":"datacenter","start_time":"2026-12-06T10:00:00Z","#,
+        r#""runtime_ms":1,"timeout":900,"attached_at":"0001-01-01T00:00:00Z","stop_url":"/run/run-3/stop","#,
+        r#""bandwidth_up":0,"bandwidth_down":0}"#,
+    ))
+    .await;
+    let plain = client
+        .cloud_browser_session("plain")
+        .await
+        .expect("session with its optional keys left out");
+    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/session/plain");
+    assert_eq!(
+        plain,
+        scrapfly_sdk::CloudBrowserSession {
+            session_id: "plain".into(),
+            run_id: "run-3".into(),
+            proxy_pool: "datacenter".into(),
+            start_time: "2026-12-06T10:00:00Z".into(),
+            runtime_ms: 1,
+            timeout: 900,
+            attached_at: "0001-01-01T00:00:00Z".into(),
+            stop_url: "/run/run-3/stop".into(),
+            ..Default::default()
+        }
+    );
+
+    let (client, server) = cloud_browser_api_once(concat!(
+        r#"{"run_id":"run/1?x","state":"finished","start_time":"2026-12-06T10:00:00Z","#,
+        r#""end_time":"2026-12-06T10:00:31Z","runtime_ms":31000,"bandwidth_up":1,"bandwidth_down":2,"#,
+        r#""proxy_pool":"residential","session_id":"checkout flow/1","success":true,"api_credits":12,"#,
+        r#""navigated_urls":["https://web-scraping.dev/products"],"first_url":"https://web-scraping.dev/products"}"#,
+    ))
+    .await;
+    let info = client
+        .cloud_browser_run_info("run/1?x")
+        .await
+        .expect("run info");
+    assert_cloud_browser_request(
+        &server.await.expect("server"),
+        "GET",
+        "/run/run%2F1%3Fx/info",
+    );
+    assert_eq!(
+        info,
+        scrapfly_sdk::CloudBrowserRunInfo {
+            run_id: "run/1?x".into(),
+            state: "finished".into(),
+            start_time: "2026-12-06T10:00:00Z".into(),
+            end_time: "2026-12-06T10:00:31Z".into(),
+            runtime_ms: 31000,
+            bandwidth_up: 1,
+            bandwidth_down: 2,
+            proxy_pool: "residential".into(),
+            session_id: "checkout flow/1".into(),
+            success: true,
+            error_code: String::new(),
+            api_credits: 12,
+            navigated_urls: vec!["https://web-scraping.dev/products".into()],
+            first_url: "https://web-scraping.dev/products".into(),
+        }
+    );
+
+    let (client, server) = cloud_browser_api_once(
+        r#"{"run_id":"run-2","state":"finished","success":false,"error_code":"ERR::BROWSER::SESSION_TIMEOUT"}"#,
+    )
+    .await;
+    let failed = client
+        .cloud_browser_run_info("run-2")
+        .await
+        .expect("run info of a failed run");
+    assert_cloud_browser_request(&server.await.expect("server"), "GET", "/run/run-2/info");
+    assert_eq!(
+        failed,
+        scrapfly_sdk::CloudBrowserRunInfo {
+            run_id: "run-2".into(),
+            state: "finished".into(),
+            error_code: "ERR::BROWSER::SESSION_TIMEOUT".into(),
+            ..Default::default()
+        }
+    );
+
+    let (client, server) = cloud_browser_api_once(
+        r#"{"success":true,"run_id":"run/1?x","session_id":"checkout flow/1","message":"Session terminated successfully"}"#,
+    )
+    .await;
+    let stopped = client
+        .cloud_browser_run_stop("run/1?x")
+        .await
+        .expect("run stop");
+    assert_cloud_browser_request(
+        &server.await.expect("server"),
+        "POST",
+        "/run/run%2F1%3Fx/stop",
+    );
+    assert_eq!(
+        stopped,
+        scrapfly_sdk::CloudBrowserStopResult {
+            success: true,
+            run_id: "run/1?x".into(),
+            session_id: "checkout flow/1".into(),
+            message: "Session terminated successfully".into(),
+        }
+    );
+}
+
+/// An empty id, `.` or `..` would name another route: each call refuses it before any request.
+#[tokio::test]
+async fn a_cloud_browser_call_refuses_an_id_that_is_no_path_segment() {
+    // The host is unreachable on purpose: a request would fail with a
+    // transport error, so a Config error proves nothing was sent.
+    let client = Client::builder()
+        .api_key("scp-live-key")
+        .cloud_browser_host("http://127.0.0.1:1")
+        .build()
+        .expect("client");
+
+    for id in ["", ".", ".."] {
+        let rows = [
+            ("session", client.cloud_browser_session(id).await.err()),
+            ("run info", client.cloud_browser_run_info(id).await.err()),
+            ("run stop", client.cloud_browser_run_stop(id).await.err()),
+        ];
+        for (name, err) in rows {
+            assert!(
+                matches!(err, Some(ScrapflyError::Config(_))),
+                "{name} of {id:?}: {err:?}"
+            );
+        }
+    }
+}

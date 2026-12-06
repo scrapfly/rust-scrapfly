@@ -2513,28 +2513,162 @@ mod timeout_tests {
         }
     }
 
+    const SESSION_NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 48\r\nconnection: close\r\n\r\n{\"error\":\"Session not found or already stopped\"}";
+
+    fn cloud_browser_client(host: String) -> Client {
+        Client::builder()
+            .api_key("key")
+            .cloud_browser_host(host)
+            .build()
+            .unwrap()
+    }
+
+    const TRUNCATED_ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 10\r\nconnection: close\r\n\r\n{\"run_id\":";
+
+    /// Whether an error names the failure it came from.
+    type SaysWhy = fn(&ScrapflyError) -> bool;
+
     #[tokio::test]
-    async fn an_unblock_is_sent_once_and_its_error_returned() {
+    async fn a_failed_cloud_browser_call_says_why() {
+        let failures: [(&str, &[u8], SaysWhy); 2] = [
+            ("an unknown id", SESSION_NOT_FOUND, |err| {
+                matches!(err, ScrapflyError::ApiClient(e)
+                    if e.http_status == 404 && e.message == "Session not found or already stopped")
+            }),
+            ("a truncated answer", TRUNCATED_ANSWER, |err| {
+                matches!(err, ScrapflyError::Json(_))
+            }),
+        ];
+        for (failure, answer, says_why) in failures {
+            let (host, _) = serve(Answer::Reply(Duration::ZERO, answer)).await;
+            let client = cloud_browser_client(host);
+
+            let rows = [
+                (
+                    "session",
+                    client.cloud_browser_session("checkout-flow").await.err(),
+                ),
+                (
+                    "run info",
+                    client.cloud_browser_run_info("run-1").await.err(),
+                ),
+                (
+                    "run stop",
+                    client.cloud_browser_run_stop("run-1").await.err(),
+                ),
+            ];
+
+            for (name, err) in rows {
+                match err {
+                    Some(err) => assert!(says_why(&err), "{failure}, {name}: {err:?}"),
+                    None => panic!("{failure}, {name}: no error"),
+                }
+            }
+        }
+    }
+
+    /// A Cloud Browser call whose sends a test counts.
+    #[derive(Clone, Copy)]
+    enum CloudBrowserCall {
+        Unblock,
+        RunStop,
+        SessionRead,
+        RunInfoRead,
+    }
+
+    impl CloudBrowserCall {
+        /// The error the call returns from `client`.
+        async fn error(self, client: &Client) -> ScrapflyError {
+            match self {
+                Self::Unblock => client
+                    .cloud_browser_unblock(&crate::cloud_browser::UnblockConfig {
+                        url: "https://web-scraping.dev".into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap_err(),
+                Self::RunStop => client.cloud_browser_run_stop("run-1").await.unwrap_err(),
+                Self::SessionRead => client
+                    .cloud_browser_session("checkout-flow")
+                    .await
+                    .unwrap_err(),
+                Self::RunInfoRead => client.cloud_browser_run_info("run-1").await.unwrap_err(),
+            }
+        }
+    }
+
+    /// A call whose replay is not free (an unblock, a run stop) is sent once; a read is tried again on a 5xx and on a
+    /// closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_cloud_browser_call_is_sent_as_often_as_its_replay_allows() {
+        use CloudBrowserCall::*;
         // The error's status and code; `None`: a transport error.
         let rows = [
             (
-                "a session lost",
+                "an unblock, a session lost",
+                Unblock,
                 Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST),
+                1,
                 Some((500, "ERR::BROWSER::UNBLOCK_SESSION_LOST")),
             ),
             (
                 "an unblock that failed",
+                Unblock,
                 Answer::Reply(Duration::ZERO, UNBLOCK_FAILED),
+                1,
                 Some((503, "ERR::BROWSER::UNBLOCK_FAILED")),
             ),
             (
-                "a bad gateway",
+                "an unblock, a bad gateway",
+                Unblock,
                 Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                1,
                 Some((502, "")),
             ),
-            ("a connection closed before an answer", Answer::Close, None),
+            (
+                "an unblock, a connection closed",
+                Unblock,
+                Answer::Close,
+                1,
+                None,
+            ),
+            (
+                "a run stop, a bad gateway",
+                RunStop,
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                1,
+                Some((502, "")),
+            ),
+            (
+                "a run stop, a connection closed",
+                RunStop,
+                Answer::Close,
+                1,
+                None,
+            ),
+            (
+                "a session read, a bad gateway",
+                SessionRead,
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                3,
+                Some((502, "")),
+            ),
+            (
+                "a session read, a connection closed",
+                SessionRead,
+                Answer::Close,
+                3,
+                None,
+            ),
+            (
+                "a run info read, a bad gateway",
+                RunInfoRead,
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                3,
+                Some((502, "")),
+            ),
         ];
-        for (name, answer, expected) in rows {
+        for (name, call, answer, sends, expected) in rows {
             let (host, hits) = serve(answer).await;
             // Counts the on_request calls whose headers carry the SDK's User-Agent.
             let hooked = Arc::new(AtomicUsize::new(0));
@@ -2542,6 +2676,13 @@ mod timeout_tests {
             let client = Client::builder()
                 .api_key("key")
                 .cloud_browser_host(host)
+                // Its only timers are the retry delays, so the paused clock moves by them alone.
+                .http_client(
+                    reqwest::Client::builder()
+                        .pool_idle_timeout(None)
+                        .build()
+                        .unwrap(),
+                )
                 .on_request(Arc::new(move |_: &Method, _: &Url, h: &HeaderMap| {
                     if h.get(USER_AGENT).and_then(|v| v.to_str().ok()) == Some(SDK_USER_AGENT) {
                         counter.fetch_add(1, Ordering::SeqCst);
@@ -2550,16 +2691,10 @@ mod timeout_tests {
                 .build()
                 .unwrap();
 
-            let err = client
-                .cloud_browser_unblock(&crate::cloud_browser::UnblockConfig {
-                    url: "https://web-scraping.dev".into(),
-                    ..Default::default()
-                })
-                .await
-                .unwrap_err();
+            let err = call.error(&client).await;
 
-            assert_eq!(hits.load(Ordering::SeqCst), 1, "{name}: sends");
-            assert_eq!(hooked.load(Ordering::SeqCst), 1, "{name}: on_request");
+            assert_eq!(hits.load(Ordering::SeqCst), sends, "{name}: sends");
+            assert_eq!(hooked.load(Ordering::SeqCst), sends, "{name}: on_request");
             match (expected, &err) {
                 (Some(want), ScrapflyError::ApiServer(e)) => {
                     assert_eq!((e.http_status, e.code.as_str()), want, "{name}")

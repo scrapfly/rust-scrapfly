@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `Client::cloud_browser_session(session_id)`: one running Cloud Browser session of the key's project and environment,
+  with its `run_id`, as a `CloudBrowserSession`.
+- `Client::cloud_browser_run_info(run_id)`: a Cloud Browser run's state, its time and bandwidth, and the API credits it
+  costs, as a `CloudBrowserRunInfo`.
+- `Client::cloud_browser_run_stop(run_id)`: stops a Cloud Browser run by its run id. It is sent once.
+
 ### Fixed
 
 - `Client::cloud_browser_unblock` sends `POST /unblock` once. A 5xx answer or a dropped connection is returned to the
