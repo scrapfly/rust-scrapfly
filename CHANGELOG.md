@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- `Client::start_crawl` sends `POST /crawl` once. A 5xx answer or a dropped connection is returned to the caller; it was
+  sent up to three times, and each replay could start a second crawl of the same seed.
 - `Client::cloud_browser_unblock` sends `POST /unblock` once. A 5xx answer or a dropped connection is returned to the
   caller, who decides whether to call again; it was sent up to three times.
 - `UnblockConfig`'s `timeout` and `browser_timeout` documentation gives their unit and limits: seconds, `timeout` at

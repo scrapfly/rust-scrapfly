@@ -1059,6 +1059,9 @@ impl Client {
     ///     part (one URL per line). Used only when the caller provides an
     ///     in-memory `url_list`, so the URLs are uploaded as a streamed
     ///     file payload instead of inlined into the JSON body.
+    ///
+    /// It is sent once, with no retry: an error, a 5xx or a dropped connection included, is returned to the caller,
+    /// who decides whether to call again.
     pub async fn start_crawl(
         &self,
         config: &CrawlerConfig,
@@ -1080,7 +1083,7 @@ impl Client {
         };
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(body))
+            .send_once(Method::POST, url, Some(headers), Some(body))
             .await?;
         let (status, _h, body_bytes) = read_response(resp).await?;
         if status != 200 && status != 201 {
@@ -2562,9 +2565,11 @@ mod timeout_tests {
         }
     }
 
-    /// A Cloud Browser call whose sends a test counts.
+    /// A call whose sends a test counts.
     #[derive(Clone, Copy)]
-    enum CloudBrowserCall {
+    enum ReplayCall {
+        CrawlCreate,
+        CrawlCreateUrlList,
         Unblock,
         SessionStop,
         RunStop,
@@ -2586,10 +2591,26 @@ mod timeout_tests {
         ServiceTest,
     }
 
-    impl CloudBrowserCall {
+    impl ReplayCall {
         /// The error the call returns from `client`.
         async fn error(self, client: &Client) -> ScrapflyError {
             match self {
+                Self::CrawlCreate => client
+                    .start_crawl(
+                        &CrawlerConfig::builder("https://web-scraping.dev/products")
+                            .build()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::CrawlCreateUrlList => client
+                    .start_crawl(
+                        &CrawlerConfig::builder_url_list(["https://web-scraping.dev/product/1"])
+                            .build()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err(),
                 Self::Unblock => client
                     .cloud_browser_unblock(&crate::cloud_browser::UnblockConfig {
                         url: "https://web-scraping.dev".into(),
@@ -2689,12 +2710,12 @@ mod timeout_tests {
         }
     }
 
-    /// A call whose replay is not free is sent once: an unblock, a stop, and each create, delete, rotate, link, unlink
-    /// and sync. A read, a PATCH, which sets the same fields again, and a service test, which reads, are tried again on
+    /// A call whose replay is not free is sent once: a crawl create, an unblock, a stop, and each create, delete,
+    /// rotate, link, unlink and sync. A read, a PATCH, which sets the same fields again, and a service test, which reads, are tried again on
     /// a 5xx and on a closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
     #[tokio::test(start_paused = true)]
-    async fn a_cloud_browser_call_is_sent_as_often_as_its_replay_allows() {
-        use CloudBrowserCall::*;
+    async fn a_call_is_sent_as_often_as_its_replay_allows() {
+        use ReplayCall::*;
         // The answers each call meets, with the error's status and code; `None`: a transport error.
         let failures = [
             (
@@ -2706,6 +2727,8 @@ mod timeout_tests {
         ];
         // Each call, and how many times it is sent on each of those answers.
         let calls = [
+            ("a crawl create", CrawlCreate, 1),
+            ("a crawl create with a URL list", CrawlCreateUrlList, 1),
             ("an unblock", Unblock, 1),
             ("a session stop", SessionStop, 1),
             ("a run stop", RunStop, 1),
@@ -2764,6 +2787,7 @@ mod timeout_tests {
             let counter = hooked.clone();
             let client = Client::builder()
                 .api_key("key")
+                .host(host.clone())
                 .cloud_browser_host(host)
                 // Its only timers are the retry delays, so the paused clock moves by them alone.
                 .http_client(
