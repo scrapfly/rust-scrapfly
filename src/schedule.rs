@@ -369,7 +369,7 @@ impl Client {
             body.insert("notes".into(), Value::String(n.clone()));
         }
         let payload = serde_json::to_vec(&Value::Object(body))?;
-        let url = self.build_url_public(path, &[])?;
+        let url = self.build_url(path, &[])?;
         self.schedule_request_json::<Schedule>(Method::POST, url, Some(payload))
             .await
     }
@@ -388,7 +388,7 @@ impl Client {
                 query.push(("kind".into(), k.clone()));
             }
         }
-        let url = self.build_url_public(path, &query)?;
+        let url = self.build_url(path, &query)?;
         self.schedule_request_json::<Vec<Schedule>>(Method::GET, url, None)
             .await
     }

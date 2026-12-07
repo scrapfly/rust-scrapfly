@@ -37,6 +37,12 @@
 - The schedule calls refuse an empty schedule id, `.` or `..` before any request: `get_schedule`, `update_schedule`,
   `cancel_schedule`, `pause_schedule`, `resume_schedule` and `execute_schedule`. Such an id reached another route, with
   the call's method.
+- The calls on a fixed path of the API host add that path once under the host's own path, whatever slash the host
+  ends in: `account`, `verify_api_key`, `classify`, `scrape`, `scrape_proxified`, `scrape_batch`, `screenshot`,
+  `extract`, `start_crawl`, the crawl search, prompt and extract calls, the monitoring reads, and the schedule creates
+  and lists. A host ending in `/` sent `//` before the path, and `scrape_batch` dropped the host's path.
+- `crawl_search`, `crawl_prompt`, `crawl_prompt_answer` and `crawl_extract` refuse an empty uuid, `.` or `..` before
+  any request, as the other Crawler API calls do: an empty uuid with `uuid is required`.
 
 ## 2.0.0 (2026-12-04)
 

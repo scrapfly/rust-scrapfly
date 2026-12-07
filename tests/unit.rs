@@ -3461,9 +3461,9 @@ const ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
 /// A second odd id, a vault item's item id, so that the two ids of its path cannot trade places unseen.
 const ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
 
-/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, a Crawler API call whose
-/// path carries the crawl's uuid, or a schedule call whose path carries the schedule's id.
-#[derive(Clone, Copy)]
+/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, a Crawler API call, a schedule
+/// call, or a call on a fixed path of the API host.
+#[derive(Clone, Copy, Debug)]
 enum RestCall {
     Unblock,
     ExtensionList,
@@ -3512,9 +3512,44 @@ enum RestCall {
     ScheduleListScrape,
     ScheduleListScreenshot,
     ScheduleListCrawler,
+    VerifyApiKey,
+    Account,
+    Classify,
+    Scrape,
+    ScrapeProxified,
+    ScrapeBatch,
+    Screenshot,
+    Extract,
+    CrawlStart,
+    CrawlSearch,
+    CrawlPrompt,
+    CrawlPromptAnswer,
+    CrawlExtract,
+    BrowserMonitoringMetrics,
 }
 
 impl RestCall {
+    /// The scrape `Scrape` sends.
+    fn scrape_config() -> ScrapeConfig {
+        ScrapeConfig::builder("https://web-scraping.dev/products")
+            .build()
+            .expect("scrape config")
+    }
+
+    /// The screenshot `Screenshot` sends.
+    fn screenshot_config() -> scrapfly_sdk::ScreenshotConfig {
+        scrapfly_sdk::ScreenshotConfig::builder("https://web-scraping.dev/products")
+            .build()
+            .expect("screenshot config")
+    }
+
+    /// The extraction `Extract` sends.
+    fn extraction_config() -> scrapfly_sdk::ExtractionConfig {
+        scrapfly_sdk::ExtractionConfig::builder(b"<h1>Products</h1>".to_vec(), "text/html")
+            .build()
+            .expect("extraction config")
+    }
+
     /// Sends the call with `id` as its id (a crawl's uuid, a schedule's id), and `item_id` as a vault item's item id;
     /// returns the error it answered, `None` when it went through.
     async fn send(self, client: &Client, id: &str, item_id: &str) -> Option<ScrapflyError> {
@@ -3672,6 +3707,56 @@ impl RestCall {
                 client.list_screenshot_schedules(Some("PAUSED")).await.err()
             }
             Self::ScheduleListCrawler => client.list_crawler_schedules(Some("PAUSED")).await.err(),
+            Self::VerifyApiKey => client.verify_api_key().await.err(),
+            Self::Account => client.account().await.err(),
+            Self::Classify => client
+                .classify(&scrapfly_sdk::result::classify::ClassifyRequest {
+                    url: page.into(),
+                    status_code: 200,
+                    headers: None,
+                    body: None,
+                    method: None,
+                })
+                .await
+                .err(),
+            Self::Scrape => client.scrape(&Self::scrape_config()).await.err(),
+            Self::ScrapeProxified => client.scrape_proxified(&Self::scrape_config()).await.err(),
+            Self::ScrapeBatch => client
+                .scrape_batch(&[ScrapeConfig::builder("https://web-scraping.dev/products")
+                    .correlation_id("products")
+                    .build()
+                    .expect("scrape config")])
+                .await
+                .err(),
+            Self::Screenshot => client.screenshot(&Self::screenshot_config()).await.err(),
+            Self::Extract => client.extract(&Self::extraction_config()).await.err(),
+            Self::CrawlStart => client
+                .start_crawl(
+                    &scrapfly_sdk::CrawlerConfig::builder("https://web-scraping.dev")
+                        .build()
+                        .expect("crawler config"),
+                )
+                .await
+                .err(),
+            Self::CrawlSearch => client.crawl_search(id, "price", None).await.err(),
+            Self::CrawlPrompt => client.crawl_prompt(id, "Which product?", None).await.err(),
+            Self::CrawlPromptAnswer => client
+                .crawl_prompt_answer(id, "Which product?", None)
+                .await
+                .err(),
+            Self::CrawlExtract => client
+                .crawl_extract(
+                    id,
+                    "Every product",
+                    &serde_json::json!({"type": "object"}),
+                    None,
+                )
+                .await
+                .err(),
+            Self::BrowserMonitoringMetrics => client
+                .get_browser_monitoring_metrics(&Default::default())
+                .await
+                .err(),
         }
     }
 }
@@ -3872,31 +3957,143 @@ async fn a_call_escapes_its_ids_and_its_key() {
     }
 }
 
-/// A crawl call goes under the API host's path and a Cloud Browser call under its own host's, with or without a slash
-/// at the end of either.
+/// The query pairs as they follow the key in a request line.
+fn query_after_key(pairs: Vec<(String, String)>) -> String {
+    pairs
+        .into_iter()
+        .map(|(k, v)| {
+            let pair = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair(&k, &v)
+                .finish();
+            format!("&{pair}")
+        })
+        .collect()
+}
+
+/// A call to the API goes under the API host's path and a Cloud Browser call under its own host's, with or without a
+/// slash at the end of either.
 #[tokio::test]
 async fn a_call_keeps_the_path_of_its_host() {
     use RestCall::*;
     let odd = ODD_ID.1;
+    let scrape = query_after_key(RestCall::scrape_config().to_query_pairs().expect("pairs"));
+    let proxified = query_after_key(
+        ScrapeConfig::builder("https://web-scraping.dev/products")
+            .proxified_response()
+            .build()
+            .expect("scrape config")
+            .to_query_pairs()
+            .expect("pairs"),
+    );
+    let screenshot = query_after_key(
+        RestCall::screenshot_config()
+            .to_query_pairs()
+            .expect("pairs"),
+    );
+    let extraction = query_after_key(
+        RestCall::extraction_config()
+            .to_query_pairs()
+            .expect("pairs"),
+    );
     // The API host's path, the Cloud Browser host's, and the prefix each puts before a call's path.
     for (api_path, browser_path, api, browser) in [
         ("/", "/", "", ""),
         ("/api", "/browser", "/api", "/browser"),
         ("/api/", "/browser/", "/api", "/browser"),
     ] {
-        for (call, path) in [
-            (CrawlStatus, format!("{api}/crawl/{odd}/status")),
-            (ScheduleGet, format!("{api}/schedules/{odd}")),
-            (ExtensionGet, format!("{browser}/extension/{odd}")),
+        // The method, the path, and what the query holds after the key.
+        for (call, method, path, rest) in [
+            (CrawlStatus, "GET", format!("{api}/crawl/{odd}/status"), ""),
+            (ScheduleGet, "GET", format!("{api}/schedules/{odd}"), ""),
+            (
+                ExtensionGet,
+                "GET",
+                format!("{browser}/extension/{odd}"),
+                "",
+            ),
+            (VerifyApiKey, "GET", format!("{api}/account"), ""),
+            (Account, "GET", format!("{api}/account"), ""),
+            (Classify, "POST", format!("{api}/classify"), ""),
+            (Scrape, "GET", format!("{api}/scrape"), scrape.as_str()),
+            (
+                ScrapeProxified,
+                "GET",
+                format!("{api}/scrape"),
+                proxified.as_str(),
+            ),
+            (ScrapeBatch, "POST", format!("{api}/scrape/batch"), ""),
+            (
+                Screenshot,
+                "GET",
+                format!("{api}/screenshot"),
+                screenshot.as_str(),
+            ),
+            (
+                Extract,
+                "POST",
+                format!("{api}/extraction"),
+                extraction.as_str(),
+            ),
+            (CrawlStart, "POST", format!("{api}/crawl"), ""),
+            (CrawlSearch, "POST", format!("{api}/crawl/search"), ""),
+            (CrawlPrompt, "POST", format!("{api}/crawl/prompt"), ""),
+            (CrawlPromptAnswer, "POST", format!("{api}/crawl/prompt"), ""),
+            (CrawlExtract, "POST", format!("{api}/crawl/extract"), ""),
+            (
+                BrowserMonitoringMetrics,
+                "GET",
+                format!("{api}/browser/monitoring/metrics"),
+                "",
+            ),
+            (
+                ScheduleCreateScrape,
+                "POST",
+                format!("{api}/scrape/schedules"),
+                "",
+            ),
+            (
+                ScheduleList,
+                "GET",
+                format!("{api}/schedules"),
+                "&status=ACTIVE&kind=api.scrape",
+            ),
         ] {
             let (client, server) = api_once_at(api_path, browser_path, "{}").await;
 
-            assert_sent(call, &client, server, "GET", &path, "").await;
+            assert_sent(call, &client, server, method, &path, rest).await;
         }
     }
 }
 
-/// An empty id, `.` or `..` would name another route: each call refuses it before any request.
+/// A Crawler API call whose uuid goes in its body refuses an empty uuid with the message of the calls whose uuid goes
+/// in their path.
+#[tokio::test]
+async fn a_crawl_call_refuses_an_empty_uuid_as_required() {
+    // The host is unreachable on purpose: a Config error proves nothing was sent.
+    let client = Client::builder()
+        .api_key("scp-live-key")
+        .host("http://127.0.0.1:1")
+        .build()
+        .expect("client");
+    use RestCall::*;
+
+    for call in [
+        CrawlStatus,
+        CrawlSearch,
+        CrawlPrompt,
+        CrawlPromptAnswer,
+        CrawlExtract,
+    ] {
+        let err = call.send(&client, "", "item-1").await;
+
+        assert!(
+            matches!(&err, Some(ScrapflyError::Config(m)) if m == "uuid is required"),
+            "{call:?}: {err:?}"
+        );
+    }
+}
+
+/// Each call refuses an empty id, `.` or `..` before any request.
 #[tokio::test]
 async fn a_call_refuses_an_id_that_is_no_path_segment() {
     // The hosts are unreachable on purpose: a request would fail with a
@@ -3943,6 +4140,10 @@ async fn a_call_refuses_an_id_that_is_no_path_segment() {
             ("crawl refresh history", CrawlRefreshHistory),
             ("crawl cancel", CrawlCancel),
             ("crawl artifact", CrawlArtifact),
+            ("crawl search", CrawlSearch),
+            ("crawl prompt", CrawlPrompt),
+            ("crawl prompt answer", CrawlPromptAnswer),
+            ("crawl extract", CrawlExtract),
             ("schedule get", ScheduleGet),
             ("schedule update", ScheduleUpdate),
             ("schedule cancel", ScheduleCancel),

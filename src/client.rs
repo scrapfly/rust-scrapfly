@@ -189,20 +189,7 @@ impl Client {
         &self.cloud_browser_host
     }
 
-    /// Build a URL by joining `path` onto the configured host.
-    /// Crate-internal shim over `build_url`, used by `schedule.rs` to share
-    /// the same auth + host wiring as the rest of the SDK without exposing
-    /// the helper publicly.
-    pub(crate) fn build_url_public(
-        &self,
-        path: &str,
-        query: &[(String, String)],
-    ) -> Result<Url, ScrapflyError> {
-        self.build_url(path, query)
-    }
-
-    /// Crate-internal shim over `send_simple` — same rationale as
-    /// `build_url_public`.
+    /// Crate-internal shim over `send_simple`, for `schedule.rs`.
     pub(crate) async fn send_simple_public(
         &self,
         method: Method,
@@ -213,10 +200,15 @@ impl Client {
         self.send_simple(method, url, headers, body).await
     }
 
-    fn build_url(&self, path: &str, query: &[(String, String)]) -> Result<Url, ScrapflyError> {
-        let u = Url::parse(&format!("{}{}", self.host, path))
-            .map_err(|e| ScrapflyError::Config(format!("invalid url: {}", e)))?;
-        Ok(self.with_key(u, query))
+    /// The URL of the static `path` under the API host, each of its segments added once, with the key then `query` in
+    /// its query.
+    pub(crate) fn build_url(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+    ) -> Result<Url, ScrapflyError> {
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        self.path_url(&self.host, &segments, query)
     }
 
     /// The URL of `segments` under `base`, each one percent-encoded path segment, with the key then `query` in its
@@ -236,8 +228,8 @@ impl Client {
         Ok(self.with_key(u, query))
     }
 
-    /// `id` as one segment of a URL path, refused before any request when it is empty, `.` or `..`: the path would
-    /// name another route.
+    /// `id`, refused before any request when it is empty, `.` or `..`: an id no URL path segment can carry. The crawl
+    /// calls whose uuid goes in their body refuse the same ids.
     pub(crate) fn path_id<'a>(name: &str, id: &'a str) -> Result<&'a str, ScrapflyError> {
         match id {
             "" => Err(ScrapflyError::Config(format!("{name} is required"))),
@@ -799,10 +791,7 @@ impl Client {
         let body = serde_json::json!({ "configs": body_configs });
         let body_bytes = serde_json::to_vec(&body)?;
 
-        let mut url = Url::parse(&self.host)
-            .map_err(|e| ScrapflyError::Config(format!("invalid host: {}", e)))?;
-        url.set_path("/scrape/batch");
-        url.query_pairs_mut().append_pair("key", &self.key);
+        let url = self.build_url("/scrape/batch", &[])?;
 
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -1348,9 +1337,7 @@ impl Client {
         query: &str,
         opts: Option<&CrawlSearchOptions>,
     ) -> Result<CrawlerSearchResponse, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
+        Self::path_id("uuid", uuid)?;
         let ids = [uuid.to_string()];
         self.crawls_search(&ids, query, opts).await
     }
@@ -1416,9 +1403,7 @@ impl Client {
         prompt: &str,
         opts: Option<&CrawlPromptOptions>,
     ) -> Result<impl Stream<Item = Result<CrawlerPromptEvent, ScrapflyError>>, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
+        Self::path_id("uuid", uuid)?;
         let ids = [uuid.to_string()];
         self.crawls_prompt(&ids, prompt, opts).await
     }
@@ -1466,9 +1451,7 @@ impl Client {
         prompt: &str,
         opts: Option<&CrawlPromptOptions>,
     ) -> Result<CrawlerPromptAnswer, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
+        Self::path_id("uuid", uuid)?;
         let ids = [uuid.to_string()];
         self.crawls_prompt_answer(&ids, prompt, opts).await
     }
@@ -1539,9 +1522,7 @@ impl Client {
         schema: &serde_json::Value,
         opts: Option<&CrawlExtractOptions>,
     ) -> Result<CrawlerExtractResponse, ScrapflyError> {
-        if uuid.is_empty() {
-            return Err(ScrapflyError::Config("uuid cannot be empty".into()));
-        }
+        Self::path_id("uuid", uuid)?;
         let ids = [uuid.to_string()];
         self.crawls_extract(&ids, prompt, schema, opts).await
     }

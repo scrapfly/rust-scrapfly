@@ -112,8 +112,8 @@ fn creds(test_name: &str) -> Option<Creds> {
     match (key, host) {
         (Some(key), Some(host)) => Some(Creds {
             key,
-            // `Client::build_url` concatenates host + path, so a trailing
-            // slash would produce `//scrape`.
+            // The raw `/scrape` URL below joins host and path as strings, so a
+            // trailing slash would produce `//scrape`.
             host: host.trim_end_matches('/').to_string(),
         }),
         _ => {
