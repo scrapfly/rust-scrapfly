@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["project_salt"],"struct":["BrowserConfig","NetworkPolicy","UnblockConfig","UnblockResult"]};
+window.SIDEBAR_ITEMS = {"fn":["project_salt"],"struct":["BrowserConfig","CloudBrowserRunInfo","CloudBrowserSession","CloudBrowserStopResult","NetworkPolicy","UnblockConfig","UnblockResult"]};
