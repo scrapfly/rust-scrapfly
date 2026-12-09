@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+use base64::Engine;
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Method, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -406,14 +407,19 @@ pub struct CloudBrowserStopResult {
 }
 
 impl Client {
-    /// Build the WebSocket URL for a new Cloud Browser session.
+    /// Build the WebSocket URL for a new Cloud Browser session. With
+    /// [`ClientBuilder::cloud_browser_basic_auth`](crate::ClientBuilder::cloud_browser_basic_auth)
+    /// the URL carries no api key: send [`Client::cloud_browser_headers`] on the handshake.
     ///
     /// On rejection the server sends a JSON error frame then a close frame
     /// with code 1008/1011/1013 and a "ERR::BROWSER::CODE: reason" string.
     /// See <https://scrapfly.io/docs/cloud-browser-api/errors#websocket-close-frame>
     pub fn cloud_browser_url(&self, config: &BrowserConfig) -> String {
         let ws_host = ws_base(self.cloud_browser_host());
-        let mut pairs: Vec<(String, String)> = vec![("api_key".into(), self.api_key().into())];
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        if !self.cloud_browser_basic_auth() {
+            pairs.push(("api_key".into(), self.api_key().into()));
+        }
         if let Some(v) = &config.proxy_pool {
             pairs.push(("proxy_pool".into(), v.clone()));
         }
@@ -531,6 +537,24 @@ impl Client {
             "/?"
         };
         format!("{}{}{}", ws_host, separator, qs)
+    }
+
+    /// Return the headers of the Cloud Browser WebSocket handshake: with
+    /// [`ClientBuilder::cloud_browser_basic_auth`](crate::ClientBuilder::cloud_browser_basic_auth),
+    /// an `Authorization: Basic` header holding base64(`<api_key>:`), marked
+    /// sensitive; otherwise none.
+    pub fn cloud_browser_headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if !self.cloud_browser_basic_auth() {
+            return headers;
+        }
+        let credentials =
+            base64::engine::general_purpose::STANDARD.encode(format!("{}:", self.api_key()));
+        if let Ok(mut value) = HeaderValue::from_str(&format!("Basic {}", credentials)) {
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        headers
     }
 
     /// Return the deterministic project salt for this client's api key.

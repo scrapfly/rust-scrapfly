@@ -68,6 +68,7 @@ pub struct Client {
     key: String,
     host: String,
     cloud_browser_host: String,
+    cloud_browser_basic_auth: bool,
     on_request: Option<OnRequest>,
 }
 
@@ -86,6 +87,7 @@ pub struct ClientBuilder {
     api_key: Option<String>,
     host: Option<String>,
     cloud_browser_host: Option<String>,
+    cloud_browser_basic_auth: bool,
     timeout: Option<Duration>,
     danger_accept_invalid_certs: bool,
     http_client: Option<reqwest::Client>,
@@ -106,6 +108,13 @@ impl ClientBuilder {
     /// Override the Cloud Browser host (`https://browser.scrapfly.io`).
     pub fn cloud_browser_host(mut self, host: impl Into<String>) -> Self {
         self.cloud_browser_host = Some(host.into());
+        self
+    }
+    /// Send the API key of a Cloud Browser session in an `Authorization: Basic`
+    /// header ([`Client::cloud_browser_headers`]) instead of the `api_key`
+    /// query parameter of [`Client::cloud_browser_url`].
+    pub fn cloud_browser_basic_auth(mut self, v: bool) -> Self {
+        self.cloud_browser_basic_auth = v;
         self
     }
     /// Override the HTTP timeout (default 160s). `extract` waits at least 165s
@@ -163,6 +172,7 @@ impl ClientBuilder {
             cloud_browser_host: self
                 .cloud_browser_host
                 .unwrap_or_else(|| DEFAULT_CLOUD_BROWSER_HOST.to_string()),
+            cloud_browser_basic_auth: self.cloud_browser_basic_auth,
             on_request: self.on_request,
         })
     }
@@ -187,6 +197,12 @@ impl Client {
     /// Return the configured Cloud Browser host.
     pub fn cloud_browser_host(&self) -> &str {
         &self.cloud_browser_host
+    }
+
+    /// Whether a Cloud Browser session sends the API key in an
+    /// `Authorization: Basic` header instead of the URL.
+    pub fn cloud_browser_basic_auth(&self) -> bool {
+        self.cloud_browser_basic_auth
     }
 
     /// Crate-internal shim over `send_simple`, for `schedule.rs`.

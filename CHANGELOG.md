@@ -4,6 +4,10 @@
 
 ### Added
 
+- `ClientBuilder::cloud_browser_basic_auth(true)` sends the Cloud Browser API key in an `Authorization: Basic` header
+  instead of the `api_key` query parameter: `Client::cloud_browser_headers()` returns the header, and
+  `Client::cloud_browser_url(&config)` a URL without the key. It is a builder option, not a `BrowserConfig` field, so
+  that `BrowserConfig` literals naming every field still compile.
 - `Client::cloud_browser_session(session_id)`: one running Cloud Browser session of the key's project and environment,
   with its `run_id`, as a `CloudBrowserSession`.
 - `Client::cloud_browser_run_info(run_id)`: a Cloud Browser run's state, its time and bandwidth, and the API credits it

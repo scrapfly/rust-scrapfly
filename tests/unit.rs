@@ -393,6 +393,44 @@ fn cloud_browser_url_sends_downloads_stream() {
 }
 
 #[test]
+fn cloud_browser_basic_auth() {
+    let cfg = BrowserConfig {
+        proxy_pool: Some("datacenter".into()),
+        ..Default::default()
+    };
+    for (basic_auth, url, authorization) in [
+        (
+            true,
+            "wss://browser.scrapfly.io/?proxy_pool=datacenter",
+            Some("Basic c2NwLXRlc3Qta2V5Og=="),
+        ),
+        (
+            false,
+            "wss://browser.scrapfly.io/?api_key=scp-test-key&proxy_pool=datacenter",
+            None,
+        ),
+    ] {
+        let client = Client::builder()
+            .api_key("scp-test-key".to_string())
+            .cloud_browser_basic_auth(basic_auth)
+            .build()
+            .expect("client");
+
+        let headers = client.cloud_browser_headers();
+
+        assert_eq!(client.cloud_browser_url(&cfg), url);
+        let value = headers.get("authorization");
+        assert_eq!(value.map(|v| v.to_str().unwrap()), authorization);
+        assert_eq!(headers.len(), usize::from(authorization.is_some()));
+        if let Some(v) = value {
+            assert!(v.is_sensitive());
+        }
+        let bare = client.cloud_browser_url(&BrowserConfig::default());
+        assert_eq!(bare.contains("api_key"), !basic_auth);
+    }
+}
+
+#[test]
 fn cloud_browser_url_sends_share_cdp_for_joiners() {
     let client = Client::builder()
         .api_key(VNC_TEST_API_KEY.to_string())

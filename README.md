@@ -79,6 +79,19 @@ pools, `datacenter`, `residential`, `tor` and `byop`.
 
 `ProxyPool` is `#[non_exhaustive]`: a `match` on it needs a wildcard arm.
 
+## Cloud Browser key in an Authorization header
+
+The API key goes in the `api_key` query parameter of the WebSocket URL by default. With
+`cloud_browser_basic_auth(true)` on the client builder, it goes in an `Authorization: Basic` header instead, and the
+URL carries no key. The option is on the client builder rather than a `BrowserConfig` field: `BrowserConfig` is a
+struct with public fields, and a new field would break the struct literals that name every field.
+
+```rust
+let client = Client::builder().api_key("__API_KEY__").cloud_browser_basic_auth(true).build()?;
+let url = client.cloud_browser_url(&BrowserConfig::default());
+let headers = client.cloud_browser_headers(); // a reqwest::header::HeaderMap
+```
+
 ## `asp`, the deprecated alias
 
 `asp` is the previous name of the toggle. `ScrapeConfigBuilder::asp` and
