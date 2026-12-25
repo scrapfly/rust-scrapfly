@@ -1026,6 +1026,9 @@ impl Client {
     ///
     /// The request waits at least 165s; a longer client timeout, or an
     /// injected client's own, is kept.
+    ///
+    /// With a webhook, the result's `job_uuid()` is its job and its `data` the API's answer: the extracted data is
+    /// delivered to the webhook.
     pub async fn extract(
         &self,
         config: &ExtractionConfig,
@@ -1056,6 +1059,18 @@ impl Client {
             )
             .await?;
         let (status, _h, body_bytes) = read_response(resp).await?;
+        // 201: an extraction with a webhook, delivered to it later.
+        if status == 201 {
+            if let Ok(enqueued) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                let result = ExtractionResult {
+                    data: enqueued,
+                    ..Default::default()
+                };
+                if result.job_uuid().is_some() {
+                    return Ok(result);
+                }
+            }
+        }
         if status != 200 {
             return Err(from_response(status, &body_bytes, 0, false));
         }

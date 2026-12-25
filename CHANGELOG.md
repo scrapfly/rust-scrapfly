@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ExtractionResult::job_uuid()`: the job of an extraction with a webhook.
+
+### Fixed
+
+- `extract()` of a config with a webhook returns `Ok`, with the job in `job_uuid()` and the API's answer in `data`: the
+  extracted data goes to the webhook. The API's 201 was returned as an error although the extraction was queued.
+
 ## 2.1.0 (2026-12-09)
 
 ### Added
