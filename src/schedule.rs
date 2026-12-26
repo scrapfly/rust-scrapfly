@@ -21,7 +21,8 @@ pub struct ScheduleEnd {
     /// End mode: `"date"` (stop at `date`) or `"count"` (stop after `count` fires).
     #[serde(rename = "type")]
     pub kind: String,
-    /// ISO8601 datetime at which the schedule stops firing (when `kind == "date"`).
+    /// Date at which the schedule stops firing (when `kind == "date"`):
+    /// `2027-01-31`, or RFC 3339 with its zone, `2027-01-31T09:00:00Z`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// Number of remaining fires before the schedule stops (when `kind == "count"`).
