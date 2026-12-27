@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `scrape()` with the method `HEAD`: `result.response_headers`, `result.status`, `result.format`, `result.log_url` and
+  `uuid` are set, they were empty. A page that answers a 2xx other than 200 is a result, a header the page repeats has
+  all its values, joined with `, `, and a scrape with a webhook has the status `QUEUED` until it runs.
+
 ## 2.2.0 (2026-12-27)
 
 ### Added

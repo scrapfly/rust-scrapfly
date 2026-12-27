@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{Stream, StreamExt};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Method, Response, Url};
 
 use crate::config::crawler::CrawlerConfig;
@@ -591,25 +591,41 @@ impl Client {
         let resp = self
             .send_with_retry(method, url, Some(headers), body.map(|b| b.into_bytes()))
             .await?;
-        let (status, _h, body_bytes) = read_response(resp).await?;
+        let (status, resp_headers, body_bytes) = read_response(resp).await?;
         let head = matches!(config.method, Some(HttpMethod::Head)) && body_bytes.is_empty();
-        // The API answers a HEAD scrape with the page's own status: a redirect is a result.
-        if status != 200 && !(head && (300..400).contains(&status)) {
+        // The API answers a HEAD scrape with the page's own status: a 204 or a redirect is a result.
+        if status != 200 && !(head && (200..400).contains(&status)) {
             return Err(from_response(status, &body_bytes, 0, false));
         }
         // HEAD has no body per HTTP spec, so the Scrapfly API returns an
         // empty body — there's no JSON envelope to parse. Synthesize a
         // minimal ScrapeResult so callers still get a typed response with
-        // the status and an empty content string. Matches Python SDK
+        // the status, the headers and an empty content string. Matches Python SDK
         // behavior, which tolerates an empty body_handler read on HEAD.
         if head {
+            let joined = |name: &HeaderName| {
+                let values = resp_headers.get_all(name).iter();
+                let text = values.map(|v| String::from_utf8_lossy(v.as_bytes()));
+                text.collect::<Vec<_>>().join(", ")
+            };
+            let uuid = joined(&HeaderName::from_static("x-scrapfly-log"));
+            // QUEUED: a scrape with a webhook, whose answer names no log: it has not run yet.
+            let queued = config.webhook.is_some() && status == 200 && uuid.is_empty();
+            let response_headers: serde_json::Map<String, serde_json::Value> = resp_headers
+                .keys()
+                .map(|name| (name.to_string(), joined(name).into()))
+                .collect();
             return Ok(ScrapeResult {
-                uuid: String::new(),
+                uuid,
                 config: serde_json::Value::Null,
                 context: serde_json::Value::Null,
                 result: ResultData {
-                    status_code: status,
-                    success: true,
+                    status_code: if queued { 0 } else { status },
+                    success: !queued,
+                    status: if queued { "QUEUED" } else { "DONE" }.into(),
+                    format: "text".into(),
+                    log_url: joined(&HeaderName::from_static("x-scrapfly-log-url")),
+                    response_headers: response_headers.into(),
                     ..Default::default()
                 },
             });
@@ -3085,6 +3101,7 @@ mod redirect_tests {
                 .unwrap_err();
 
             assert_eq!(head.result.status_code, 302);
+            assert_eq!(head.result.response_headers["location"], location);
             assert_eq!(proxified.status().as_u16(), 302);
             assert_eq!(proxified.headers()["location"], location);
             assert!(
@@ -3093,6 +3110,55 @@ mod redirect_tests {
             );
         }
         assert_eq!(requests.count(), 0, "requests to the redirect");
+    }
+
+    #[tokio::test]
+    async fn head_scrape_result() {
+        let log = "x-scrapfly-log: 01HEAD\r\nx-scrapfly-log-url: https://web-scraping.dev/log\r\n";
+        let hook = Some("my-webhook");
+        for (name, status, webhook, log, want) in [
+            ("done", "200 OK", None, log, ("DONE", true, 200)),
+            ("no log", "200 OK", None, "", ("DONE", true, 200)),
+            (
+                "no content",
+                "204 No Content",
+                None,
+                log,
+                ("DONE", true, 204),
+            ),
+            ("redirect", "302 Found", None, log, ("DONE", true, 302)),
+            ("webhook", "200 OK", hook, "", ("QUEUED", false, 0)),
+            (
+                "webhook redirect",
+                "302 Found",
+                hook,
+                "",
+                ("DONE", true, 302),
+            ),
+            ("webhook done", "200 OK", hook, log, ("DONE", true, 200)),
+        ] {
+            let headers = format!("{log}set-cookie: a=1\r\nset-cookie: b=2\r\n");
+            let (host, requests) = serve(answer(status, &headers, "")).await;
+            let mut config = scrape_config(HttpMethod::Head);
+            config.webhook = webhook.map(str::to_string);
+
+            let head = client(&host).scrape(&config).await.unwrap();
+
+            let result = head.result;
+            let got = (result.status.as_str(), result.success, result.status_code);
+            assert_eq!(got, want, "{name}");
+            let want_log = if log.is_empty() {
+                ("", "")
+            } else {
+                ("01HEAD", "https://web-scraping.dev/log")
+            };
+            let got_log = (head.uuid.as_str(), result.log_url.as_str());
+            assert_eq!(got_log, want_log, "{name}");
+            assert_eq!(result.format, "text", "{name}");
+            let cookies = &result.response_headers["set-cookie"];
+            assert_eq!(cookies, "a=1, b=2", "{name}");
+            assert_eq!(requests.count(), 1, "{name}");
+        }
     }
 
     #[tokio::test]
