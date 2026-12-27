@@ -8,6 +8,13 @@
   `uuid` are set, they were empty. A page that answers a 2xx other than 200 is a result, a header the page repeats has
   all its values, joined with `, `, and a scrape with a webhook has the status `QUEUED` until it runs.
 
+## 2.2.1 (2026-12-27)
+
+### Fixed
+
+- `scrape()` and `scrape_proxified()` follow the redirect of an `http://` host to the same address in `https://` again, a
+  301, 302 or 303 only for a `GET` or `HEAD` without a body. Any other redirect is returned: give `host()` the final URL.
+
 ## 2.2.0 (2026-12-27)
 
 ### Added
