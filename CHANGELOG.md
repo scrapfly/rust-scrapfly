@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `CrawlerConfigBuilder::ordered_extraction_rules()` sends the extraction rules of a crawl in the order given, where the
+  object of `extraction_rules()` is sent sorted by pattern, unless the program turns on serde_json's `preserve_order`. The
+  two cannot be set together. The field `CrawlerConfig::extraction_rules` takes the same list as an array of
+  `[pattern, rule]` pairs.
+
 ## 2.3.0 (2026-12-27)
 
 ### Changed

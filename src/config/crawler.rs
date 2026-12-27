@@ -1,8 +1,9 @@
 //! Crawler endpoint configuration — ported from `sdk/go/config_crawler.go`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use serde::Serialize;
+use serde::{ser::Error, Serialize, Serializer};
+use serde_json::Value;
 
 use crate::enums::{CrawlerContentFormat, CrawlerWebhookEvent};
 use crate::error::ScrapflyError;
@@ -115,9 +116,17 @@ pub struct CrawlerConfig {
     /// Desired content formats.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub content_formats: Vec<CrawlerContentFormat>,
-    /// Inline extraction rules.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extraction_rules: Option<serde_json::Value>,
+    /// Extraction rules by path pattern: an object, or an array of
+    /// `[pattern, rule]` pairs. An object is sent sorted by pattern, unless the
+    /// program turns on serde_json's `preserve_order`. The pairs are sent as an
+    /// object in the order given: use them, or
+    /// [`CrawlerConfigBuilder::ordered_extraction_rules`], when patterns overlap.
+    /// A config turned into a [`Value`], for a schedule, does not keep that order.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_extraction_rules"
+    )]
+    pub extraction_rules: Option<Value>,
 
     /// Build a search index while the crawl runs. Query it with
     /// [`crate::Client::crawl_search`] / [`crate::Client::crawl_prompt`] once ready.
@@ -167,6 +176,41 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+/// Read the `[pattern, rule]` pairs of the extraction rules. An entry that is
+/// no pair and a pattern given twice are errors.
+fn rule_pairs(entries: &[Value]) -> Result<Vec<(&str, &Value)>, String> {
+    let mut patterns = HashSet::new();
+    entries
+        .iter()
+        .map(|entry| {
+            let Some([Value::String(pattern), rule]) = entry.as_array().map(Vec::as_slice) else {
+                return Err(format!(
+                    "extraction_rules must hold [pattern, rule] pairs, got {entry}"
+                ));
+            };
+            if !patterns.insert(pattern) {
+                return Err(format!(
+                    "extraction_rules has two rules for the pattern {pattern:?}"
+                ));
+            }
+            Ok((pattern.as_str(), rule))
+        })
+        .collect()
+}
+
+/// Write the extraction rules as an object, pairs in the order of the array.
+fn serialize_extraction_rules<S: Serializer>(
+    rules: &Option<Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match rules {
+        Some(Value::Array(entries)) => {
+            serializer.collect_map(rule_pairs(entries).map_err(S::Error::custom)?)
+        }
+        rules => rules.serialize(serializer),
+    }
+}
+
 impl CrawlerConfig {
     /// Start a builder for `url` (seed-URL crawl with discovery).
     pub fn builder(url: impl Into<String>) -> CrawlerConfigBuilder {
@@ -178,6 +222,7 @@ impl CrawlerConfig {
             unblocker_input: false,
             asp_set: false,
             unblocker_set: false,
+            ordered_rules: None,
         }
     }
 
@@ -195,6 +240,7 @@ impl CrawlerConfig {
             unblocker_input: false,
             asp_set: false,
             unblocker_set: false,
+            ordered_rules: None,
         }
     }
 
@@ -209,6 +255,7 @@ impl CrawlerConfig {
             unblocker_input: false,
             asp_set: false,
             unblocker_set: false,
+            ordered_rules: None,
         }
     }
 
@@ -307,6 +354,9 @@ impl CrawlerConfig {
                 self.allowed_internal_subdomains.len()
             )));
         }
+        if let Some(Value::Array(entries)) = &self.extraction_rules {
+            rule_pairs(entries).map_err(ScrapflyError::Config)?;
+        }
         if let Some(interval) = self.refresh_interval {
             if !(REFRESH_MIN_INTERVAL..=REFRESH_MAX_INTERVAL).contains(&interval) {
                 return Err(ScrapflyError::Config(format!(
@@ -403,6 +453,8 @@ pub struct CrawlerConfigBuilder {
     // `.unblocker(true)` regardless of call order.
     asp_set: bool,
     unblocker_set: bool,
+    // `[pattern, rule]` pairs, folded onto `cfg.extraction_rules` at build() time.
+    ordered_rules: Option<Vec<Value>>,
 }
 
 impl CrawlerConfigBuilder {
@@ -521,9 +573,26 @@ impl CrawlerConfigBuilder {
         self.cfg.content_formats.push(v);
         self
     }
-    /// Set extraction rules.
-    pub fn extraction_rules(mut self, v: serde_json::Value) -> Self {
+    /// Set the extraction rules by path pattern. Use
+    /// [`ordered_extraction_rules`](Self::ordered_extraction_rules) when patterns
+    /// overlap: an object is sent sorted by pattern, unless the program turns on
+    /// serde_json's `preserve_order`.
+    pub fn extraction_rules(mut self, v: Value) -> Self {
         self.cfg.extraction_rules = Some(v);
+        self
+    }
+    /// Set the extraction rules as pairs of a path pattern and its rule, sent
+    /// in the order given.
+    pub fn ordered_extraction_rules(
+        mut self,
+        rules: impl IntoIterator<Item = (impl Into<String>, Value)>,
+    ) -> Self {
+        self.ordered_rules = Some(
+            rules
+                .into_iter()
+                .map(|(pattern, rule)| Value::Array(vec![Value::String(pattern.into()), rule]))
+                .collect(),
+        );
         self
     }
     /// Build a search index while the crawl runs.
@@ -584,6 +653,7 @@ impl CrawlerConfigBuilder {
             unblocker_input,
             asp_set,
             unblocker_set,
+            ordered_rules,
         } = self;
 
         // Fixed precedence, identical in every Scrapfly SDK: a supplied
@@ -593,6 +663,17 @@ impl CrawlerConfigBuilder {
         // change in this release.
         if !asp_set && unblocker_set {
             cfg.asp = unblocker_input;
+        }
+
+        if let Some(entries) = ordered_rules {
+            if cfg.extraction_rules.is_some() {
+                return Err(ScrapflyError::Config(
+                    "extraction_rules and ordered_extraction_rules are mutually exclusive".into(),
+                ));
+            }
+            if !entries.is_empty() {
+                cfg.extraction_rules = Some(Value::Array(entries));
+            }
         }
 
         cfg.validate()?;

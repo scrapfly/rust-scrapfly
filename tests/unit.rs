@@ -4393,3 +4393,131 @@ async fn unprintable_key() {
     assert!(raw.starts_with("GET /account?key=key%0A "), "{raw}");
     assert!(authorization(&raw).is_empty(), "{raw}");
 }
+
+const PRECISE_FIRST: &str = r#""extraction_rules":{"/products/featured":{"type":"model","value":"product"},"/products/*":{"type":"prompt","value":"title"}}"#;
+const GENERAL_FIRST: &str = r#""extraction_rules":{"/products/*":{"type":"prompt","value":"title"},"/products/featured":{"type":"model","value":"product"}}"#;
+
+fn precise_rule() -> (&'static str, serde_json::Value) {
+    (
+        "/products/featured",
+        serde_json::json!({"type": "model", "value": "product"}),
+    )
+}
+
+fn general_rule() -> (&'static str, serde_json::Value) {
+    (
+        "/products/*",
+        serde_json::json!({"type": "prompt", "value": "title"}),
+    )
+}
+
+/// The body has the rules of the list in its order, those of the object sorted, for a seed URL and
+/// for a list of URLs.
+#[test]
+fn crawler_extraction_rules_body() {
+    let (precise, general) = (precise_rule(), general_rule());
+    let object = serde_json::json!({general.0: general.1.clone(), precise.0: precise.1.clone()});
+    type SetRules = Box<dyn Fn(CrawlerConfigBuilder) -> CrawlerConfigBuilder>;
+    let cases: [(SetRules, &str); 3] = [
+        (
+            Box::new(|b| b.ordered_extraction_rules([precise_rule(), general_rule()])),
+            PRECISE_FIRST,
+        ),
+        (
+            Box::new(|b| b.ordered_extraction_rules([general_rule(), precise_rule()])),
+            GENERAL_FIRST,
+        ),
+        (
+            Box::new(move |b| b.extraction_rules(object.clone())),
+            GENERAL_FIRST,
+        ),
+    ];
+    for (set_rules, want) in cases {
+        let seed = set_rules(CrawlerConfig::builder("https://web-scraping.dev/"))
+            .build()
+            .expect("build")
+            .to_json_body()
+            .expect("body");
+        let (list, _) = set_rules(CrawlerConfig::builder_url_list([
+            "https://web-scraping.dev/products",
+        ]))
+        .build()
+        .expect("build")
+        .to_multipart_body()
+        .expect("body");
+
+        for body in [seed, list] {
+            let body = String::from_utf8(body).expect("utf-8");
+            assert!(body.contains(want), "{body} does not hold {want}");
+        }
+    }
+}
+
+#[test]
+fn crawler_extraction_rules_omitted_when_empty() {
+    let body = CrawlerConfig::builder("https://web-scraping.dev/")
+        .ordered_extraction_rules(Vec::<(String, serde_json::Value)>::new())
+        .build()
+        .expect("build")
+        .to_json_body()
+        .expect("body");
+
+    let body = String::from_utf8(body).expect("utf-8");
+    assert!(!body.contains("extraction_rules"), "{body}");
+}
+
+#[test]
+fn crawler_extraction_rules_exclusive() {
+    for rules in [vec![precise_rule()], vec![]] {
+        let built = CrawlerConfig::builder("https://web-scraping.dev/")
+            .extraction_rules(serde_json::json!({"*": general_rule().1}))
+            .ordered_extraction_rules(rules)
+            .build();
+
+        match built {
+            Err(ScrapflyError::Config(message)) => assert!(
+                message.contains("extraction_rules and ordered_extraction_rules"),
+                "{message}"
+            ),
+            other => panic!("{other:?} instead of a Config error"),
+        }
+    }
+}
+
+/// A wrong list is refused by the builder, and by a config serialized without it.
+#[test]
+fn crawler_extraction_rules_wrong_pairs() {
+    for (rules, want) in [
+        (
+            serde_json::json!([["/a", {}], ["*", {}], ["/a", {}]]),
+            "two rules for the pattern \"/a\"",
+        ),
+        (
+            serde_json::json!([["*", {}], ["/a"]]),
+            "pairs, got [\"/a\"]",
+        ),
+        (
+            serde_json::json!([["*", {}, {}]]),
+            "pairs, got [\"*\",{},{}]",
+        ),
+        (serde_json::json!([[1, {}]]), "pairs, got [1,{}]"),
+        (serde_json::json!(["*"]), "pairs, got \"*\""),
+    ] {
+        let built = CrawlerConfig::builder("https://web-scraping.dev/")
+            .extraction_rules(rules.clone())
+            .build();
+        let serialized = serde_json::to_vec(&CrawlerConfig {
+            extraction_rules: Some(rules),
+            ..Default::default()
+        });
+
+        match built {
+            Err(ScrapflyError::Config(message)) => {
+                assert!(message.contains(want), "{message} does not hold {want}")
+            }
+            other => panic!("{other:?} instead of a Config error with {want}"),
+        }
+        let error = serialized.expect_err(want).to_string();
+        assert!(error.contains(want), "{error} does not hold {want}");
+    }
+}
