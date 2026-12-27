@@ -21,6 +21,12 @@ The next release is a major version, because of the breaking changes below.
 - The lowest `bytes` allowed is 1.9, with or without the feature `chromiumoxide`.
   Migration: if you pin it lower, raise the pin.
 
+### Changed
+
+- `scrape()`, `scrape_proxified()`, `screenshot()`, `extract()` and `crawls_search()` are sent again only when the
+  connection was never made. They were sent up to 3 times after a 5xx answer or a dropped connection too, so one call
+  could be charged twice. The first 5xx or dropped connection is now returned to the caller.
+
 ## 2.4.0 (2026-12-27)
 
 ### Added

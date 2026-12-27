@@ -198,8 +198,8 @@ fn is_throttle_refusal(err: &ScrapflyError) -> bool {
 
 /// Build a client that talks to `creds.host`, recording every outbound
 /// request URL into `seen` so the test can assert on the real wire and count
-/// how many requests were actually sent (the SDK retries 5xx up to 3 times —
-/// each retry is another billable call, so it must be visible).
+/// how many requests were tried (the SDK sends a scrape again, up to 3 times,
+/// when the connection was never made).
 fn build_client(creds: &Creds, seen: Arc<Mutex<Vec<String>>>) -> (Client, String) {
     let cb: OnRequest = Arc::new(move |_m: &Method, url: &Url, _h: &HeaderMap| {
         seen.lock().unwrap().push(url.to_string());

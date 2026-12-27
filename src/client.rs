@@ -1059,7 +1059,9 @@ impl Client {
     ) -> Result<ScreenshotResult, ScrapflyError> {
         let pairs = config.to_query_pairs()?;
         let url = self.build_url("/screenshot", &pairs)?;
-        let resp = self.send_with_retry(Method::GET, url, None, None).await?;
+        let resp = self
+            .send_charged(Method::GET, url, None, None, Duration::ZERO)
+            .await?;
         let (status, headers, body) = read_response(resp).await?;
         // 201: a screenshot with a webhook, delivered to it later.
         if status == 201 {
@@ -1139,7 +1141,7 @@ impl Client {
             );
         }
         let resp = self
-            .send_with_retry_at_least(
+            .send_charged(
                 Method::POST,
                 url,
                 Some(headers),
@@ -1436,7 +1438,13 @@ impl Client {
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let payload = serde_json::to_vec(&serde_json::Value::Object(body))?;
         let resp = self
-            .send_with_retry(Method::POST, url, Some(headers), Some(payload))
+            .send_charged(
+                Method::POST,
+                url,
+                Some(headers),
+                Some(payload),
+                Duration::ZERO,
+            )
             .await?;
         let (status, _h, bytes) = read_response(resp).await?;
         if status != 200 {
@@ -1841,6 +1849,7 @@ impl Client {
     // ==============================================================================
 
     /// Send a scrape, once more to the https address its host redirects it to, its key where the first request has it.
+    /// Each of the two is sent again only when the connection was never made.
     async fn send_scrape(
         &self,
         method: Method,
@@ -1849,7 +1858,16 @@ impl Client {
         body: Option<Vec<u8>>,
     ) -> Result<Response, ScrapflyError> {
         let headers = self.request_headers(&url, headers);
-        let send = |url| self.retry(method.clone(), url, headers.clone(), body.clone(), None);
+        let send = |url| {
+            self.retry(
+                method.clone(),
+                url,
+                headers.clone(),
+                body.clone(),
+                None,
+                false,
+            )
+        };
         let resp = send(url.clone()).await?;
         let https = resp
             .headers()
@@ -1897,11 +1915,27 @@ impl Client {
         floor: Duration,
     ) -> Result<Response, ScrapflyError> {
         let headers = self.request_headers(&url, headers);
-        self.retry(method, url, headers, body, self.timeout_at_least(floor))
-            .await
+        let timeout = self.timeout_at_least(floor);
+        self.retry(method, url, headers, body, timeout, true).await
     }
 
-    /// Send a request with `headers` as they are, up to `DEFAULT_RETRIES` times. `timeout`: None for the client's own.
+    /// Fire a request that is charged each time it runs: it is sent again only when the connection was never made.
+    /// Each try waits at least `floor`.
+    async fn send_charged(
+        &self,
+        method: Method,
+        url: Url,
+        headers: Option<HeaderMap>,
+        body: Option<Vec<u8>>,
+        floor: Duration,
+    ) -> Result<Response, ScrapflyError> {
+        let headers = self.request_headers(&url, headers);
+        let timeout = self.timeout_at_least(floor);
+        self.retry(method, url, headers, body, timeout, false).await
+    }
+
+    /// Send a request with `headers` as they are, up to `DEFAULT_RETRIES` times. Unless it is `repeatable`, it is sent
+    /// again only when the connection was never made. `timeout`: None for the client's own.
     async fn retry(
         &self,
         method: Method,
@@ -1909,6 +1943,7 @@ impl Client {
         headers: HeaderMap,
         body: Option<Vec<u8>>,
         timeout: Option<Duration>,
+        repeatable: bool,
     ) -> Result<Response, ScrapflyError> {
         let mut last_err: Option<ScrapflyError> = None;
         for attempt in 0..DEFAULT_RETRIES {
@@ -1927,7 +1962,7 @@ impl Client {
             match req.send().await {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
-                    if (500..600).contains(&status) && attempt + 1 < DEFAULT_RETRIES {
+                    if repeatable && (500..600).contains(&status) && attempt + 1 < DEFAULT_RETRIES {
                         last_err = Some(ScrapflyError::ApiServer(crate::error::ApiError {
                             message: "server error".into(),
                             http_status: status,
@@ -1940,7 +1975,7 @@ impl Client {
                 }
                 Err(e) => {
                     // A timeout after the connection was made is returned at once, without a retry.
-                    if e.is_timeout() && !e.is_connect() {
+                    if !e.is_connect() && (e.is_timeout() || !repeatable) {
                         return Err(ScrapflyError::from(e));
                     }
                     last_err = Some(ScrapflyError::from(e));
@@ -2547,6 +2582,7 @@ mod timeout_tests {
         Client::builder()
             .api_key("key")
             .host(host)
+            .cloud_browser_host(host)
             .timeout(timeout)
             .build()
             .unwrap()
@@ -2564,41 +2600,33 @@ mod timeout_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_scrape_tried_again_waits_one_retry_delay_between_tries() {
-        let (served, _) = serve(Answer::Reply(Duration::ZERO, BAD_GATEWAY.into())).await;
         let refused = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             format!("http://{}", listener.local_addr().unwrap())
         };
-        let rows = [
-            ("a server error", served),
-            ("a refused connection", refused),
-        ];
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counter = tries.clone();
+        let client = Client::builder()
+            .api_key("key")
+            .host(refused)
+            // Its only timers are the retry delays, so the paused clock moves by them alone.
+            .http_client(
+                reqwest::Client::builder()
+                    .pool_idle_timeout(None)
+                    .build()
+                    .unwrap(),
+            )
+            .on_request(Arc::new(move |_: &Method, _: &Url, _: &HeaderMap| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }))
+            .build()
+            .unwrap();
+        let started = tokio::time::Instant::now();
 
-        for (name, host) in rows {
-            let tries = Arc::new(AtomicUsize::new(0));
-            let counter = tries.clone();
-            let client = Client::builder()
-                .api_key("key")
-                .host(host)
-                // Its only timers are the retry delays, so the paused clock moves by them alone.
-                .http_client(
-                    reqwest::Client::builder()
-                        .pool_idle_timeout(None)
-                        .build()
-                        .unwrap(),
-                )
-                .on_request(Arc::new(move |_: &Method, _: &Url, _: &HeaderMap| {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }))
-                .build()
-                .unwrap();
-            let started = tokio::time::Instant::now();
+        let err = client.scrape(&scrape_config()).await.unwrap_err();
 
-            let err = client.scrape(&scrape_config()).await.unwrap_err();
-
-            assert_eq!(tries.load(Ordering::SeqCst), 3, "{name}: tries, {err}");
-            assert_eq!(started.elapsed(), Duration::from_secs(2), "{name}: waits");
-        }
+        assert_eq!(tries.load(Ordering::SeqCst), 3, "tries, {err}");
+        assert_eq!(started.elapsed(), Duration::from_secs(2), "waits");
     }
 
     #[tokio::test]
@@ -2644,39 +2672,18 @@ mod timeout_tests {
         drop(queued);
     }
 
+    /// A request that timed out after the connection was made is sent once, a read too.
     #[tokio::test]
-    async fn a_scrape_is_sent_again_unless_it_timed_out_after_the_connection() {
-        let rows = [
-            (
-                "a timeout after the request was sent",
-                Answer::Hold,
-                1,
-                true,
-            ),
-            (
-                "a connection closed before an answer",
-                Answer::Close,
-                3,
-                false,
-            ),
-            (
-                "a server error",
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY.into()),
-                3,
-                false,
-            ),
-        ];
-        for (name, answer, sends, timed_out) in rows {
-            let (host, hits) = serve(answer).await;
+    async fn answer_timeout() {
+        let (host, hits) = serve(Answer::Hold).await;
+        let client = client(&host, Duration::from_millis(200));
 
-            let err = client(&host, Duration::from_millis(200))
-                .scrape(&scrape_config())
-                .await
-                .unwrap_err();
+        let scrape = client.scrape(&scrape_config()).await.unwrap_err();
+        let read = client.cloud_browser_session("s").await.unwrap_err();
 
-            assert_eq!(hits.count(), sends, "{name}: sends");
-            assert_eq!(is_timeout(&err), timed_out, "{name}: {err}");
-        }
+        assert!(is_timeout(&scrape), "{scrape}");
+        assert!(is_timeout(&read), "{read}");
+        assert_eq!(hits.count(), 2);
     }
 
     const SESSION_NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: 48\r\nconnection: close\r\n\r\n{\"error\":\"Session not found or already stopped\"}";
@@ -2736,6 +2743,11 @@ mod timeout_tests {
     /// A call whose sends a test counts.
     #[derive(Clone, Copy)]
     enum ReplayCall {
+        Scrape,
+        ScrapeProxified,
+        Screenshot,
+        Extract,
+        CrawlsSearch,
         CrawlCreate,
         CrawlCreateUrlList,
         Unblock,
@@ -2763,6 +2775,38 @@ mod timeout_tests {
         /// The error the call returns from `client`.
         async fn error(self, client: &Client) -> ScrapflyError {
             match self {
+                Self::Scrape => client.scrape(&scrape_config()).await.unwrap_err(),
+                Self::ScrapeProxified => {
+                    match client.scrape_proxified(&scrape_config()).await {
+                        // It returns an answer with no reject code as it is.
+                        Ok(resp) => {
+                            let status = resp.status().as_u16();
+                            from_response(status, &resp.bytes().await.unwrap(), 0, false)
+                        }
+                        Err(err) => err,
+                    }
+                }
+                Self::Screenshot => client
+                    .screenshot(
+                        &ScreenshotConfig::builder("https://web-scraping.dev/product/1")
+                            .build()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::Extract => client
+                    .extract(
+                        &ExtractionConfig::builder(b"<h1>Product</h1>".to_vec(), "text/html")
+                            .extraction_prompt("the product name")
+                            .build()
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap_err(),
+                Self::CrawlsSearch => client
+                    .crawls_search(&["crawl-1".to_string()], "product", None)
+                    .await
+                    .unwrap_err(),
                 Self::CrawlCreate => client
                     .start_crawl(
                         &CrawlerConfig::builder("https://web-scraping.dev/products")
@@ -2878,9 +2922,10 @@ mod timeout_tests {
         }
     }
 
-    /// A call whose replay is not free is sent once: a crawl create, an unblock, a stop, and each create, delete,
-    /// rotate, link, unlink and sync. A read, a PATCH, which sets the same fields again, and a service test, which reads, are tried again on
-    /// a 5xx and on a closed connection, `DEFAULT_RETRIES` times. Each returns the error of its last answer.
+    /// A call whose replay is not free is sent once: a scrape, a screenshot, an extraction, a search, a crawl create,
+    /// an unblock, a stop, and each create, delete, rotate, link, unlink and sync. A read, a PATCH, which sets the same
+    /// fields again, and a service test, which reads, are tried again on a 5xx and on a closed connection,
+    /// `DEFAULT_RETRIES` times, a retry delay apart. Each returns the error of its last answer.
     #[tokio::test(start_paused = true)]
     async fn a_call_is_sent_as_often_as_its_replay_allows() {
         use ReplayCall::*;
@@ -2895,6 +2940,11 @@ mod timeout_tests {
         ];
         // Each call, and how many times it is sent on each of those answers.
         let calls = [
+            ("a scrape", Scrape, 1),
+            ("a proxified scrape", ScrapeProxified, 1),
+            ("a screenshot", Screenshot, 1),
+            ("an extraction", Extract, 1),
+            ("a crawl search", CrawlsSearch, 1),
             ("a crawl create", CrawlCreate, 1),
             ("a crawl create with a URL list", CrawlCreateUrlList, 1),
             ("an unblock", Unblock, 1),
@@ -2973,8 +3023,12 @@ mod timeout_tests {
                 .build()
                 .unwrap();
 
+            let started = tokio::time::Instant::now();
+
             let err = call.error(&client).await;
 
+            let waited = Duration::from_secs(sends as u64 - 1);
+            assert_eq!(started.elapsed(), waited, "{name}: waits");
             assert_eq!(hits.count(), sends, "{name}: sends");
             assert_eq!(hooked.load(Ordering::SeqCst), sends, "{name}: on_request");
             match (expected, &err) {
