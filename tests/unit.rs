@@ -1295,7 +1295,7 @@ async fn crawl_prompt_answer_asks_for_one_json_object() {
         .expect("answer");
 
     let raw = server.await.expect("server");
-    assert!(raw.starts_with("POST /crawl/prompt?"), "raw: {raw}");
+    assert!(raw.starts_with("POST /crawl/prompt HTTP/1.1"), "raw: {raw}");
     assert!(
         raw.to_ascii_lowercase()
             .contains("accept: application/json"),
@@ -1355,7 +1355,10 @@ async fn crawl_extract_sends_the_schema_and_decodes_data() {
         .expect("extract");
 
     let raw = server.await.expect("server");
-    assert!(raw.starts_with("POST /crawl/extract?"), "raw: {raw}");
+    assert!(
+        raw.starts_with("POST /crawl/extract HTTP/1.1"),
+        "raw: {raw}"
+    );
     let body = captured_json_body(&raw);
     assert_eq!(body["schema"], schema);
     assert_eq!(body["crawl_ids"], serde_json::json!(["abc", "def"]));
@@ -2992,40 +2995,43 @@ fn vault_linked_service_round_trips_as_1password() {
     serde_json::from_str::<VaultLinkedService>("\"bitwarden\"").expect_err("unregistered service");
 }
 
+/// A client of an address nothing listens on, its key in a header, or in the query through an HTTP client of its own.
+fn unreachable_client(own_http_client: bool) -> Client {
+    let mut builder = Client::builder()
+        .api_key("scp-live-0123456789abcdef")
+        .host("http://127.0.0.1:1");
+    if own_http_client {
+        builder = builder.http_client(reqwest::Client::new());
+    }
+    builder.build().expect("client")
+}
+
 #[tokio::test]
 async fn a_transport_error_does_not_print_the_key() {
-    let client = Client::builder()
-        .api_key("scp-live-0123456789abcdef")
-        .host("http://127.0.0.1:1")
-        .build()
-        .expect("client");
+    for own_http_client in [false, true] {
+        let client = unreachable_client(own_http_client);
+        let config = ScrapeConfig::builder("https://web-scraping.dev/")
+            .correlation_id("a")
+            .build()
+            .expect("config");
+        let account = client.account().await.err();
+        let batch = client.scrape_batch(&[config]).await.err();
 
-    let config = ScrapeConfig::builder("https://web-scraping.dev/")
-        .correlation_id("a")
-        .build()
-        .expect("config");
-    let account = client.account().await.err();
-    let batch = client.scrape_batch(&[config]).await.err();
-
-    assert!(matches!(account, Some(ScrapflyError::Transport(_))));
-    assert!(matches!(batch, Some(ScrapflyError::Config(_))));
-    for err in [account, batch] {
-        let err = err.expect("nothing listens on port 1");
-        let shown = format!("{err} {err:?}");
-        assert!(!shown.contains("0123456789abcdef"), "{shown}");
-        assert!(shown.contains("key=REDACTED"), "{shown}");
+        assert!(matches!(account, Some(ScrapflyError::Transport(_))));
+        assert!(matches!(batch, Some(ScrapflyError::Config(_))));
+        for err in [account, batch] {
+            let err = err.expect("nothing listens on port 1");
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains("0123456789abcdef"), "{shown}");
+            assert!(shown.contains("http://127.0.0.1:1/"), "{shown}");
+            assert_eq!(shown.contains("key=REDACTED"), own_http_client, "{shown}");
+        }
     }
 }
 
 #[tokio::test]
 async fn a_transport_error_keeps_its_cause() {
-    let client = Client::builder()
-        .api_key("scp-live-0123456789abcdef")
-        .host("http://127.0.0.1:1")
-        .build()
-        .expect("client");
-
-    let err = client
+    let err = unreachable_client(true)
         .account()
         .await
         .expect_err("nothing listens on port 1");
@@ -3038,15 +3044,17 @@ async fn a_transport_error_keeps_its_cause() {
     assert!(!format!("{source} {source:?}").contains("0123456789abcdef"));
 }
 
-/// Serves `/scrape` with a large object envelope, then the object itself, one request per connection.
+/// Serves `/scrape` with a large object envelope, then the object itself, one request per connection, and hands back the
+/// raw requests.
 async fn serve_large_object(
     listener: tokio::net::TcpListener,
     format: &'static str,
     content_type: &'static str,
     body: &'static [u8],
-) {
+) -> Vec<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    let mut requests = Vec::new();
     let port = listener.local_addr().expect("addr").port();
     let envelope = format!(
         r#"{{"config":{{"url":"https://web-scraping.dev/product/1"}},"context":{{}},"result":{{"status":"DONE","success":true,"status_code":200,"format":"{}","content":"http://127.0.0.1:{}/scrape/large_object/01"}}}}"#,
@@ -3068,6 +3076,7 @@ async fn serve_large_object(
             }
             raw.extend_from_slice(&buf[..n]);
         }
+        requests.push(String::from_utf8_lossy(&raw).into_owned());
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             reply_type,
@@ -3077,6 +3086,7 @@ async fn serve_large_object(
         socket.write_all(&reply).await.expect("write");
         socket.flush().await.expect("flush");
     }
+    requests
 }
 
 #[tokio::test]
@@ -3099,7 +3109,9 @@ async fn a_large_blob_keeps_every_byte_as_base64() {
         .build()
         .expect("config");
     let result = client.scrape(&cfg).await.expect("scrape");
-    server.await.expect("server");
+    for raw in server.await.expect("server") {
+        assert_eq!(authorization(&raw), ["Bearer scp-live-key"], "{raw}");
+    }
 
     // An inline binary result is base64 too: one way to read either.
     assert_eq!(result.result.format, "binary");
@@ -3109,6 +3121,7 @@ async fn a_large_blob_keeps_every_byte_as_base64() {
     assert_eq!(bytes, PDF);
 }
 
+/// Through an HTTP client of the caller's own, whose requests have the key in the query.
 #[tokio::test]
 async fn a_large_clob_is_its_text() {
     const PAGE: &[u8] = br#"{"products": [{"id": 1}]}"#;
@@ -3126,13 +3139,25 @@ async fn a_large_clob_is_its_text() {
     let client = Client::builder()
         .api_key("scp-live-key")
         .host(format!("http://127.0.0.1:{}", port))
+        .http_client(reqwest::Client::new())
         .build()
         .expect("client");
     let cfg = ScrapeConfig::builder("https://web-scraping.dev/product/1")
         .build()
         .expect("config");
     let result = client.scrape(&cfg).await.expect("scrape");
-    server.await.expect("server");
+    let requests = server.await.expect("server");
+    let query = request_query(cfg.to_query_pairs().expect("pairs"));
+    let scrape = format!("GET /scrape?key=scp-live-key&{} ", &query[1..]);
+    assert!(requests[0].starts_with(&scrape), "{}", requests[0]);
+    assert!(
+        requests[1].starts_with("GET /scrape/large_object/01?key=scp-live-key "),
+        "{}",
+        requests[1]
+    );
+    for raw in requests {
+        assert!(authorization(&raw).is_empty(), "{raw}");
+    }
 
     assert_eq!(result.result.format, "text");
     assert_eq!(result.result.content.as_bytes(), PAGE);
@@ -3304,8 +3329,8 @@ fn axtree_format_and_crawler_content_format() {
     assert_eq!(body["content_formats"], serde_json::json!(["axtree"]));
 }
 
-/// A key with the characters a query must escape, and its escaped form.
-const ODD_KEY: (&str, &str) = ("__API+KEY/1=__", "__API%2BKEY%2F1%3D__");
+/// A key with the characters a query must escape.
+const ODD_KEY: &str = "__API+KEY/1=__";
 
 /// An API on 127.0.0.1, the client's API host and Cloud Browser host, that takes one request, answers `body` with a
 /// 200, and hands back the raw request.
@@ -3325,7 +3350,7 @@ async fn api_once_at(
     let address = listener.local_addr().expect("addr");
     let server = tokio::spawn(capture_one_request(listener, body));
     let client = Client::builder()
-        .api_key(ODD_KEY.0)
+        .api_key(ODD_KEY)
         .host(format!("http://{address}{api_path}"))
         .cloud_browser_host(format!("http://{address}{browser_path}"))
         .build()
@@ -3333,15 +3358,30 @@ async fn api_once_at(
     (client, server)
 }
 
-/// The raw request starts with `METHOD PATH?key=KEY`, then `rest`, then ` HTTP/1.1`, and carries the SDK's user agent.
-fn assert_request(raw: &str, method: &str, path: &str, rest: &str) {
-    let line = format!("{method} {path}?key={}{rest} HTTP/1.1", ODD_KEY.1);
+/// The raw request starts with `METHOD PATH`, then the query, then ` HTTP/1.1`, and carries the key and the SDK's user
+/// agent in its headers.
+fn assert_request(raw: &str, method: &str, path: &str, query: &str) {
+    let line = format!("{method} {path}{query} HTTP/1.1");
     assert!(raw.starts_with(&line), "want {line}, raw: {raw}");
+    assert_eq!(
+        authorization(raw),
+        [format!("Bearer {ODD_KEY}")],
+        "raw: {raw}"
+    );
     assert!(
         raw.to_ascii_lowercase()
             .contains("\r\nuser-agent: scrapfly-rust-sdk\r\n"),
         "raw: {raw}"
     );
+}
+
+/// The values of the `Authorization` headers of a raw request.
+fn authorization(raw: &str) -> Vec<&str> {
+    raw.lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value)
+        .collect()
 }
 
 /// Each call sends its method to the path of its id, escaped: the ids hold a space, a slash and a question mark.
@@ -3505,7 +3545,7 @@ const ODD_ID: (&str, &str) = ("a b/c?d", "a%20b%2Fc%3Fd");
 /// A second odd id, a vault item's item id, so that the two ids of its path cannot trade places unseen.
 const ODD_ITEM_ID: (&str, &str) = ("e f#g", "e%20f%23g");
 
-/// A call whose URL carries the key, and its ids when it has some: a Cloud Browser call, a Crawler API call, a schedule
+/// A call that sends the key, and its ids when it has some: a Cloud Browser call, a Crawler API call, a schedule
 /// call, or a call on a fixed path of the API host.
 #[derive(Clone, Copy, Debug)]
 enum RestCall {
@@ -3805,7 +3845,7 @@ impl RestCall {
     }
 }
 
-/// `call`, sent with the odd ids, makes the request `METHOD PATH?key=KEY` then `rest` to `server`.
+/// `call`, sent with the odd ids, makes the request `METHOD PATH` then the query to `server`.
 async fn assert_sent(
     call: RestCall,
     client: &Client,
@@ -3823,13 +3863,13 @@ async fn assert_sent(
     assert_request(&raw, method, path, rest);
 }
 
-/// Each call puts each id into its path as one escaped segment, and the key into its query escaped.
+/// Each call puts each id into its path as one escaped segment, and the key into its header.
 #[tokio::test]
-async fn a_call_escapes_its_ids_and_its_key() {
+async fn call_path_ids() {
     use RestCall::*;
     let odd = ODD_ID.1;
     let item = ODD_ITEM_ID.1;
-    // The method, the path, and what the query holds after the key.
+    // The method, the path, and the query.
     let rows = [
         (Unblock, "POST", "/unblock".to_string(), ""),
         (ExtensionList, "GET", "/extension".to_string(), ""),
@@ -3872,7 +3912,7 @@ async fn a_call_escapes_its_ids_and_its_key() {
             VaultServiceUnlink,
             "DELETE",
             format!("/vault/{odd}/service"),
-            "&keep_items=true",
+            "?keep_items=true",
         ),
         (
             VaultServiceSync,
@@ -3895,25 +3935,25 @@ async fn a_call_escapes_its_ids_and_its_key() {
             CrawlUrls,
             "GET",
             format!("/crawl/{odd}/urls"),
-            "&page=1&per_page=10",
+            "?page=1&per_page=10",
         ),
         (
             CrawlContentsJson,
             "GET",
             format!("/crawl/{odd}/contents"),
-            "&formats=markdown",
+            "?formats=markdown",
         ),
         (
             CrawlContentsPlain,
             "GET",
             format!("/crawl/{odd}/contents"),
-            "&formats=markdown&url=https%3A%2F%2Fweb-scraping.dev%2Fproducts&plain=true",
+            "?formats=markdown&url=https%3A%2F%2Fweb-scraping.dev%2Fproducts&plain=true",
         ),
         (
             CrawlContentsBatch,
             "POST",
             format!("/crawl/{odd}/contents/batch"),
-            "&formats=markdown",
+            "?formats=markdown",
         ),
         (CrawlRefreshNow, "POST", format!("/crawl/{odd}/refresh"), ""),
         (
@@ -3933,7 +3973,7 @@ async fn a_call_escapes_its_ids_and_its_key() {
             CrawlArtifact,
             "GET",
             format!("/crawl/{odd}/artifact"),
-            "&type=warc",
+            "?type=warc",
         ),
         (ScheduleGet, "GET", format!("/schedules/{odd}"), ""),
         (ScheduleUpdate, "PATCH", format!("/schedules/{odd}"), ""),
@@ -3973,25 +4013,25 @@ async fn a_call_escapes_its_ids_and_its_key() {
             ScheduleList,
             "GET",
             "/schedules".to_string(),
-            "&status=ACTIVE&kind=api.scrape",
+            "?status=ACTIVE&kind=api.scrape",
         ),
         (
             ScheduleListScrape,
             "GET",
             "/scrape/schedules".to_string(),
-            "&status=PAUSED",
+            "?status=PAUSED",
         ),
         (
             ScheduleListScreenshot,
             "GET",
             "/screenshot/schedules".to_string(),
-            "&status=PAUSED",
+            "?status=PAUSED",
         ),
         (
             ScheduleListCrawler,
             "GET",
             "/crawl/schedules".to_string(),
-            "&status=PAUSED",
+            "?status=PAUSED",
         ),
     ];
     for (call, method, path, rest) in rows {
@@ -4001,17 +4041,12 @@ async fn a_call_escapes_its_ids_and_its_key() {
     }
 }
 
-/// The query pairs as they follow the key in a request line.
-fn query_after_key(pairs: Vec<(String, String)>) -> String {
-    pairs
-        .into_iter()
-        .map(|(k, v)| {
-            let pair = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair(&k, &v)
-                .finish();
-            format!("&{pair}")
-        })
-        .collect()
+/// The query pairs as they stand in a request line.
+fn request_query(pairs: Vec<(String, String)>) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs)
+        .finish();
+    format!("?{query}")
 }
 
 /// A call to the API goes under the API host's path and a Cloud Browser call under its own host's, with or without a
@@ -4020,8 +4055,8 @@ fn query_after_key(pairs: Vec<(String, String)>) -> String {
 async fn a_call_keeps_the_path_of_its_host() {
     use RestCall::*;
     let odd = ODD_ID.1;
-    let scrape = query_after_key(RestCall::scrape_config().to_query_pairs().expect("pairs"));
-    let proxified = query_after_key(
+    let scrape = request_query(RestCall::scrape_config().to_query_pairs().expect("pairs"));
+    let proxified = request_query(
         ScrapeConfig::builder("https://web-scraping.dev/products")
             .proxified_response()
             .build()
@@ -4029,12 +4064,12 @@ async fn a_call_keeps_the_path_of_its_host() {
             .to_query_pairs()
             .expect("pairs"),
     );
-    let screenshot = query_after_key(
+    let screenshot = request_query(
         RestCall::screenshot_config()
             .to_query_pairs()
             .expect("pairs"),
     );
-    let extraction = query_after_key(
+    let extraction = request_query(
         RestCall::extraction_config()
             .to_query_pairs()
             .expect("pairs"),
@@ -4045,7 +4080,7 @@ async fn a_call_keeps_the_path_of_its_host() {
         ("/api", "/browser", "/api", "/browser"),
         ("/api/", "/browser/", "/api", "/browser"),
     ] {
-        // The method, the path, and what the query holds after the key.
+        // The method, the path, and the query.
         for (call, method, path, rest) in [
             (CrawlStatus, "GET", format!("{api}/crawl/{odd}/status"), ""),
             (ScheduleGet, "GET", format!("{api}/schedules/{odd}"), ""),
@@ -4099,7 +4134,7 @@ async fn a_call_keeps_the_path_of_its_host() {
                 ScheduleList,
                 "GET",
                 format!("{api}/schedules"),
-                "&status=ACTIVE&kind=api.scrape",
+                "?status=ACTIVE&kind=api.scrape",
             ),
         ] {
             let (client, server) = api_once_at(api_path, browser_path, "{}").await;
@@ -4233,4 +4268,128 @@ async fn a_call_refuses_an_id_that_is_no_path_segment() {
             );
         }
     }
+}
+
+/// The `Authorization` of a scraped page travels in the query, beside the key's header.
+#[tokio::test]
+async fn scrape_authorization_header() {
+    let config = ScrapeConfig::builder("https://web-scraping.dev/product/1")
+        .header("authorization", "Bearer page-token")
+        .build()
+        .expect("config");
+    let (client, server) = api_once("{}").await;
+
+    let _ = client.scrape(&config).await;
+
+    let raw = server.await.expect("server");
+    let query = request_query(config.to_query_pairs().expect("pairs"));
+    assert!(
+        query.contains("headers%5Bauthorization%5D=Bearer+page-token"),
+        "{query}"
+    );
+    assert_request(&raw, "GET", "/scrape", &query);
+}
+
+/// The user of the host's URL signs in to it, and the key goes in the query.
+#[tokio::test]
+async fn host_user_keeps_authorization() {
+    for (user, authorized) in [
+        ("user:secret", "Basic dXNlcjpzZWNyZXQ="),
+        (":secret", "Basic OnNlY3JldA=="),
+        ("user", "Basic dXNlcjo="),
+    ] {
+        let (client, server) = api_once("{}").await;
+        let host = client.host().replace("http://", &format!("http://{user}@"));
+        let client = Client::builder()
+            .api_key(ODD_KEY)
+            .host(host)
+            .build()
+            .expect("client");
+
+        let _ = client.list_schedules(None).await;
+
+        let raw = server.await.expect("server");
+        assert!(
+            raw.starts_with("GET /schedules?key=__API%2BKEY%2F1%3D__ "),
+            "{raw}"
+        );
+        assert_eq!(authorization(&raw), [authorized]);
+    }
+}
+
+/// A client given to the builder keeps its own `Authorization`, and the key goes in the query.
+#[tokio::test]
+async fn http_client_keeps_authorization() {
+    let mut gateway = reqwest::header::HeaderMap::new();
+    gateway.insert("authorization", "Bearer gateway-token".parse().unwrap());
+    let sends_nothing: [&str; 0] = [];
+
+    for (headers, authorized) in [
+        (gateway, &["Bearer gateway-token"][..]),
+        (Default::default(), &sends_nothing[..]),
+    ] {
+        let (client, server) = api_once("{}").await;
+        let http = reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .expect("http client");
+        let client = Client::builder()
+            .api_key(ODD_KEY)
+            .host(client.host())
+            .http_client(http)
+            .build()
+            .expect("client");
+
+        let _ = client.account().await;
+
+        let raw = server.await.expect("server");
+        assert!(
+            raw.starts_with("GET /account?key=__API%2BKEY%2F1%3D__ "),
+            "{raw}"
+        );
+        assert_eq!(authorization(&raw), authorized);
+    }
+}
+
+/// The request callback gets the headers of the SDK, the key marked as not to print.
+#[tokio::test]
+async fn on_request_headers() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    let client = Client::builder()
+        .api_key("key")
+        .host("http://127.0.0.1:1")
+        .on_request(std::sync::Arc::new(move |_, _, headers| {
+            recorded.lock().unwrap().push(headers.clone())
+        }))
+        .build()
+        .expect("client");
+
+    client
+        .verify_api_key()
+        .await
+        .expect_err("nothing listens on port 1");
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["user-agent"], "Scrapfly-Rust-SDK");
+    assert_eq!(seen[0]["authorization"], "Bearer key");
+    assert!(seen[0]["authorization"].is_sensitive());
+}
+
+/// A key no header can carry goes in the query.
+#[tokio::test]
+async fn unprintable_key() {
+    let (client, server) = api_once("{}").await;
+    let client = Client::builder()
+        .api_key("key\n")
+        .host(client.host())
+        .build()
+        .expect("client");
+
+    client.verify_api_key().await.expect("answered");
+
+    let raw = server.await.expect("server");
+    assert!(raw.starts_with("GET /account?key=key%0A "), "{raw}");
+    assert!(authorization(&raw).is_empty(), "{raw}");
 }

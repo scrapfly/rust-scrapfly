@@ -329,7 +329,7 @@ impl Client {
 
     // ---- internals ------------------------------------------------------
 
-    /// The URL of the schedule `id` then `tail` under the API host, with the key in its query.
+    /// The URL of the schedule `id` then `tail` under the API host, with the key in its query when no header holds it.
     fn schedule_url(&self, id: &str, tail: &[&str]) -> Result<Url, ScrapflyError> {
         let mut segments = vec!["schedules", Self::path_id("schedule id", id)?];
         segments.extend_from_slice(tail);

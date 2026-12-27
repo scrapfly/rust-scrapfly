@@ -50,7 +50,7 @@ impl std::fmt::Display for ApiError {
 #[derive(Debug, Error)]
 pub enum ScrapflyError {
     /// Transport-level failure (connect, TLS, timeout …). The request URL it
-    /// prints carries `key=REDACTED` in place of the API key.
+    /// prints carries `key=REDACTED` in place of an API key in its query.
     #[error("transport: {0}")]
     Transport(#[source] reqwest::Error),
     /// JSON (de)serialization failure.
@@ -176,8 +176,8 @@ impl From<reqwest::Error> for ScrapflyError {
     }
 }
 
-/// Mask the API key in the URL a reqwest error prints: the key rides in the
-/// query of every request.
+/// Mask the API key in the URL a reqwest error prints: a request that has it in
+/// no header has it in its query.
 pub(crate) fn without_key(err: reqwest::Error) -> reqwest::Error {
     let Some(url) = err.url() else {
         return err;
@@ -291,7 +291,7 @@ pub fn from_response(
 
     // HTTP-status-based hint + early dispatch.
     match status {
-        401 => err.hint = "Provide a valid API key via ?key=... or Bearer token.".into(),
+        401 => err.hint = "Provide a valid API key.".into(),
         429 => {
             err.hint =
                 "Back off and retry after the indicated delay, or reduce concurrency/scope.".into();

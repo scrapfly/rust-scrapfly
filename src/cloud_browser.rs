@@ -1344,7 +1344,7 @@ impl Client {
         Self::cloud_browser_answer(resp).await
     }
 
-    /// The Cloud Browser REST URL of `segments`, each one percent-encoded, with the key in the query.
+    /// The Cloud Browser REST URL of `segments`, each one percent-encoded, with the key in its query when no header holds it.
     fn cloud_browser_rest_url(&self, segments: &[&str]) -> Result<Url, ScrapflyError> {
         self.path_url(&rest_base(self.cloud_browser_host()), segments, &[])
     }

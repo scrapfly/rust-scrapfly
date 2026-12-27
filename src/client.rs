@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::stream::{Stream, StreamExt};
 use reqwest::header::{
-    HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE, LOCATION, USER_AGENT,
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION, USER_AGENT,
 };
 use reqwest::{Method, Response, Url};
 
@@ -139,7 +139,8 @@ impl ClientBuilder {
     /// `redirect(Policy::none())`: a scrape returns the redirect of the
     /// scraped page, which is not to be followed, and follows by itself its
     /// host's own, from http to https. No other call follows a
-    /// redirect either then.
+    /// redirect either then. The API key goes in the query of its requests, not
+    /// in their `Authorization` header.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
         self
@@ -266,8 +267,8 @@ impl Client {
         self.send_simple(method, url, headers, body).await
     }
 
-    /// The URL of the static `path` under the API host, each of its segments added once, with the key then `query` in
-    /// its query.
+    /// The URL of the static `path` under the API host, each of its segments added once, with the key, when no
+    /// header holds it, then `query` in its query.
     pub(crate) fn build_url(
         &self,
         path: &str,
@@ -277,8 +278,8 @@ impl Client {
         self.path_url(&self.host, &segments, query)
     }
 
-    /// The URL of `segments` under `base`, each one percent-encoded path segment, with the key then `query` in its
-    /// query.
+    /// The URL of `segments` under `base`, each one percent-encoded path segment, with the key, when no header holds it,
+    /// then `query` in its query.
     pub(crate) fn path_url(
         &self,
         base: &str,
@@ -291,7 +292,7 @@ impl Client {
             .map_err(|_| ScrapflyError::Config(format!("invalid url: {base}")))?
             .pop_if_empty()
             .extend(segments);
-        Ok(self.with_key(u, query))
+        Ok(self.with_key_and_query(u, query))
     }
 
     /// `id`, refused before any request when it is empty, `.` or `..`: an id no URL path segment can carry. The crawl
@@ -304,7 +305,8 @@ impl Client {
         }
     }
 
-    /// The URL of the crawl `uuid` then `tail` under the API host, with the key then `query` in its query.
+    /// The URL of the crawl `uuid` then `tail` under the API host, with the key, when no header holds it, then `query` in
+    /// its query.
     fn crawl_url(
         &self,
         uuid: &str,
@@ -316,16 +318,47 @@ impl Client {
         self.path_url(&self.host, &segments, query)
     }
 
-    /// `u` with the key, then `query`, appended to its query.
-    fn with_key(&self, mut u: Url, query: &[(String, String)]) -> Url {
-        {
-            let mut pairs = u.query_pairs_mut();
-            pairs.append_pair("key", &self.key);
-            for (k, v) in query {
-                pairs.append_pair(k, v);
-            }
+    /// The key as the `Authorization` header of a request to `url`. None, and the key goes in the query, when no header
+    /// can carry it, when the user of `url` or an injected HTTP client, whose default headers no request can read, may
+    /// sign in by that header, and for an http host on the standard port: `reqwest` drops the header on its redirect to
+    /// https, whose port is another.
+    fn key_header(&self, url: &Url) -> Option<HeaderValue> {
+        if self.timeout.is_none() || !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        if url.scheme() == "http" && url.port().is_none() {
+            return None;
+        }
+        let mut key = HeaderValue::from_str(&format!("Bearer {}", self.key)).ok()?;
+        key.set_sensitive(true);
+        Some(key)
+    }
+
+    /// `u` with `query` appended to its query, after the key when no header holds it.
+    fn with_key_and_query(&self, mut u: Url, query: &[(String, String)]) -> Url {
+        let key = self
+            .key_header(&u)
+            .is_none()
+            .then_some(("key", self.key.as_str()));
+        let query = query.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let mut pairs = key.into_iter().chain(query).peekable();
+        if pairs.peek().is_some() {
+            u.query_pairs_mut().extend_pairs(pairs);
         }
         u
+    }
+
+    /// `headers` with the SDK's user agent, unless they hold one, and the key when it goes in a header, which `reqwest`
+    /// drops on a redirect to another host.
+    fn request_headers(&self, url: &Url, headers: Option<HeaderMap>) -> HeaderMap {
+        let mut headers = headers.unwrap_or_default();
+        headers
+            .entry(USER_AGENT)
+            .or_insert(HeaderValue::from_static(SDK_USER_AGENT));
+        if let Some(key) = self.key_header(url) {
+            headers.insert(AUTHORIZATION, key);
+        }
+        headers
     }
 
     /// Verify the API key by hitting `/account`.
@@ -723,30 +756,16 @@ impl Client {
         Ok(result)
     }
 
-    /// Fetch an offloaded large-object body from its signed URL, re-attaching
-    /// the API key as a query param. Returns `(content, format)`:
+    /// Fetch an offloaded large-object body from its URL. Returns `(content, format)`:
     /// `clob → ("…text…", "text")`, `blob → ("…base64 of the bytes…", "binary")`.
     async fn fetch_large_object(
         &self,
         content_url: &str,
         format: &str,
     ) -> Result<(String, String), ScrapflyError> {
-        let mut url = Url::parse(content_url)
+        let url = Url::parse(content_url)
             .map_err(|e| ScrapflyError::Config(format!("invalid large-object url: {}", e)))?;
-        // Append the API key without clobbering existing query params.
-        {
-            let existing: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(k, _)| k != "key")
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-            let mut qs = url.query_pairs_mut();
-            qs.clear();
-            for (k, v) in existing {
-                qs.append_pair(&k, &v);
-            }
-            qs.append_pair("key", self.api_key());
-        }
+        let url = self.with_key_and_query(url, &[]);
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let resp = self
@@ -883,7 +902,7 @@ impl Client {
             ACCEPT,
             HeaderValue::from_static(opts.format.accept_header()),
         );
-        headers.insert(USER_AGENT, HeaderValue::from_static(SDK_USER_AGENT));
+        let headers = self.request_headers(&url, Some(headers));
 
         let method = Method::POST;
 
@@ -1825,7 +1844,7 @@ impl Client {
     // Cloud browser methods (implementations in cloud_browser.rs)
     // ==============================================================================
 
-    /// Send a scrape, once more to the https address its host redirects it to.
+    /// Send a scrape, once more to the https address its host redirects it to, its key where the first request has it.
     async fn send_scrape(
         &self,
         method: Method,
@@ -1833,7 +1852,8 @@ impl Client {
         headers: Option<HeaderMap>,
         body: Option<Vec<u8>>,
     ) -> Result<Response, ScrapflyError> {
-        let send = |url| self.send_with_retry(method.clone(), url, headers.clone(), body.clone());
+        let headers = self.request_headers(&url, headers);
+        let send = |url| self.retry(method.clone(), url, headers.clone(), body.clone(), None);
         let resp = send(url.clone()).await?;
         let https = resp
             .headers()
@@ -1880,17 +1900,27 @@ impl Client {
         body: Option<Vec<u8>>,
         floor: Duration,
     ) -> Result<Response, ScrapflyError> {
-        let timeout = self.timeout_at_least(floor);
+        let headers = self.request_headers(&url, headers);
+        self.retry(method, url, headers, body, self.timeout_at_least(floor))
+            .await
+    }
+
+    /// Send a request with `headers` as they are, up to `DEFAULT_RETRIES` times. `timeout`: None for the client's own.
+    async fn retry(
+        &self,
+        method: Method,
+        url: Url,
+        headers: HeaderMap,
+        body: Option<Vec<u8>>,
+        timeout: Option<Duration>,
+    ) -> Result<Response, ScrapflyError> {
         let mut last_err: Option<ScrapflyError> = None;
         for attempt in 0..DEFAULT_RETRIES {
             let mut req = self.http.request(method.clone(), url.clone());
             if let Some(timeout) = timeout {
                 req = req.timeout(timeout);
             }
-            let mut hmap = headers.clone().unwrap_or_default();
-            if !hmap.contains_key(USER_AGENT) {
-                hmap.insert(USER_AGENT, HeaderValue::from_static(SDK_USER_AGENT));
-            }
+            let hmap = headers.clone();
             if let Some(cb) = &self.on_request {
                 cb(&method, &url, &hmap);
             }
@@ -1937,10 +1967,7 @@ impl Client {
         headers: Option<HeaderMap>,
         body: Option<Vec<u8>>,
     ) -> Result<Response, ScrapflyError> {
-        let mut hmap = headers.unwrap_or_default();
-        if !hmap.contains_key(USER_AGENT) {
-            hmap.insert(USER_AGENT, HeaderValue::from_static(SDK_USER_AGENT));
-        }
+        let hmap = self.request_headers(&url, headers);
         if let Some(cb) = &self.on_request {
             cb(&method, &url, &hmap);
         }
@@ -1963,10 +1990,7 @@ impl Client {
         headers: HeaderMap,
         body: Vec<u8>,
     ) -> Result<Response, ScrapflyError> {
-        let mut hmap = headers;
-        if !hmap.contains_key(USER_AGENT) {
-            hmap.insert(USER_AGENT, HeaderValue::from_static(SDK_USER_AGENT));
-        }
+        let hmap = self.request_headers(&url, Some(headers));
         if let Some(cb) = &self.on_request {
             cb(&Method::POST, &url, &hmap);
         }
@@ -1988,10 +2012,7 @@ impl Client {
         body: Option<Vec<u8>>,
     ) -> Result<Response, ScrapflyError> {
         let mut req = self.http.request(method.clone(), url.clone());
-        let mut hmap = headers.unwrap_or_default();
-        if !hmap.contains_key(USER_AGENT) {
-            hmap.insert(USER_AGENT, HeaderValue::from_static(SDK_USER_AGENT));
-        }
+        let hmap = self.request_headers(&url, headers);
         if let Some(cb) = &self.on_request {
             cb(&method, &url, &hmap);
         }
@@ -2401,9 +2422,8 @@ fn infer_format_from_content_type(ct: &str) -> String {
     }
 }
 
-/// One config of a batch: its scrape params without `key` (the batch's is in
-/// the URL), plus what a single scrape sends as the request itself. The API
-/// reads `method` and `body` from a batch entry and runs a GET without them.
+/// One config of a batch: its scrape params without `key` (the batch's request carries it), plus what a single scrape
+/// sends as the request itself. The API reads `method` and `body` from a batch entry and runs a GET without them.
 fn batch_entry(cfg: &ScrapeConfig) -> Result<HashMap<String, String>, ScrapflyError> {
     let mut entry: HashMap<String, String> = cfg
         .to_query_pairs()?
@@ -3334,8 +3354,8 @@ mod redirect_tests {
         );
     }
 
-    /// A scrape goes once to the https address of its host, with its method and its headers. The proxy refuses each of the
-    /// three tries of the tunnel to it.
+    /// A scrape goes once to the https address of its host, with its method and its headers, the key still in the query
+    /// alone. The proxy refuses each of the three tries of the tunnel to it.
     #[tokio::test]
     async fn scrape_https_upgrade() {
         for (method, body, proxified, status, sends) in [
@@ -3356,10 +3376,9 @@ mod redirect_tests {
             let (proxy, _) = serve(redirect).await;
             let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = sent.clone();
-            let client = Client::builder()
+            let mut client = Client::builder()
                 .api_key("INVENTED")
                 .host("http://api.web-scraping.dev")
-                .http_client(proxied_http_client(&proxy))
                 .on_request(Arc::new(
                     move |method: &Method, url: &Url, headers: &HeaderMap| {
                         let request = (method.clone(), url.to_string(), headers.clone());
@@ -3368,6 +3387,7 @@ mod redirect_tests {
                 ))
                 .build()
                 .unwrap();
+            client.http = proxied_http_client(&proxy);
 
             let failed = if proxified {
                 client.scrape_proxified(&config).await.is_err()
@@ -3454,6 +3474,57 @@ mod redirect_tests {
             "{}",
             heads[0]
         );
+    }
+
+    /// The values of the `Authorization` headers of a request's head.
+    fn authorization(head: &str) -> Vec<&str> {
+        head.lines()
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    /// An http host on the standard port keeps the key in the query, for its redirect to https.
+    #[test]
+    fn key_scheme() {
+        for (host, header) in [
+            ("https://api.web-scraping.dev", true),
+            ("http://api.web-scraping.dev:8080", true),
+            ("http://api.web-scraping.dev", false),
+            ("http://api.web-scraping.dev:80", false),
+        ] {
+            let client = client(host);
+            let url = client.build_url("/account", &[]).unwrap();
+            let headers = client.request_headers(&url, None);
+
+            assert_eq!(headers.contains_key(AUTHORIZATION), header, "{host}");
+            assert_eq!(url.query(), (!header).then_some("key=INVENTED"), "{host}");
+        }
+    }
+
+    /// The key follows a redirect to the same host and port, and no other.
+    #[tokio::test]
+    async fn key_redirect() {
+        let (host, same) = serve(answer("302 Found", "location: /again\r\n", "")).await;
+        let _ = client(&host).account().await;
+
+        assert!(same.count() > 1, "{} requests", same.count());
+        for head in same.heads() {
+            assert_eq!(authorization(&head), ["Bearer INVENTED"], "{head}");
+        }
+
+        for name in ["127.0.0.1", "localhost"] {
+            let (site, other) = serve(answer("200 OK", "", "{}")).await;
+            let location = format!("location: {}/next\r\n", site.replace("127.0.0.1", name));
+            let (host, first) = serve(answer("302 Found", &location, "")).await;
+            let _ = client(&host).account().await;
+
+            assert_eq!(authorization(&first.heads()[0]), ["Bearer INVENTED"]);
+            let heads = other.heads();
+            assert_eq!(heads.len(), 1, "{name}");
+            assert!(authorization(&heads[0]).is_empty(), "{name}: {}", heads[0]);
+        }
     }
 
     #[tokio::test]

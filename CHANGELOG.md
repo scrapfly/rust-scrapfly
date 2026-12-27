@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- The API key is sent in the header `Authorization: Bearer`, no longer in the URL of a request. It stays in the URL of
+  the Cloud Browser's WebSocket (`cloud_browser_url()`), and in every request to a host whose URL has a user name or
+  starts with `http://` with no port, through a client given to `http_client()` or with a key no header can carry. A
+  redirect to another host or port no longer carries the header: give `host()` and `cloud_browser_host()` the final URL.
+
 ### Fixed
 
 - `scrape()` with the method `HEAD`: `result.response_headers`, `result.status`, `result.format`, `result.log_url` and
