@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{Stream, StreamExt};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, LOCATION, USER_AGENT};
 use reqwest::{Method, Response, Url};
 
 use crate::config::crawler::CrawlerConfig;
@@ -135,7 +135,8 @@ impl ClientBuilder {
     /// `crawls_prompt`, `crawls_prompt_answer` and `crawls_extract`, with their
     /// single-crawl forms, which wait 180s. Build it with
     /// `redirect(Policy::none())`: a scrape returns the redirect of the
-    /// scraped page, which is not to be followed. No other call follows a
+    /// scraped page, which is not to be followed, and follows by itself its
+    /// host's own, from http to https. No other call follows a
     /// redirect either then.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
@@ -196,6 +197,33 @@ fn redirect_policy() -> reqwest::redirect::Policy {
             reqwest::redirect::Policy::default().redirect(attempt)
         }
     })
+}
+
+/// The address a scrape is sent to again: the `location` of its host's own redirect, `asked`, an http address on the
+/// standard port, with https and nothing else changed. None for the redirect of the scraped page, and for one that asks
+/// for another method or no body.
+fn https_upgrade(
+    method: &Method,
+    body: bool,
+    status: u16,
+    asked: &Url,
+    location: &str,
+) -> Option<Url> {
+    let kept = match status {
+        307 | 308 => true,
+        301..=303 => !body && (method == Method::GET || method == Method::HEAD),
+        _ => false,
+    };
+    if !kept || asked.scheme() != "http" || asked.port().is_some() {
+        return None;
+    }
+    let mut https = asked.clone();
+    https.set_scheme("https").ok()?;
+    // The host answers without the user of the address, which the second request needs too.
+    let mut address = https.clone();
+    address.set_username("").ok()?;
+    address.set_password(None).ok()?;
+    (Url::parse(location).ok()? == address).then_some(https)
 }
 
 impl Client {
@@ -589,7 +617,7 @@ impl Client {
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let body = config.body.clone();
         let resp = self
-            .send_with_retry(method, url, Some(headers), body.map(|b| b.into_bytes()))
+            .send_scrape(method, url, Some(headers), body.map(|b| b.into_bytes()))
             .await?;
         let (status, _h, body_bytes) = read_response(resp).await?;
         let head = matches!(config.method, Some(HttpMethod::Head)) && body_bytes.is_empty();
@@ -937,7 +965,7 @@ impl Client {
         };
         let body = cfg.body.clone();
         let resp = self
-            .send_with_retry(method, url, None, body.map(|b| b.into_bytes()))
+            .send_scrape(method, url, None, body.map(|b| b.into_bytes()))
             .await?;
         // Error restoration: if X-Scrapfly-Reject-Code is present, the
         // scrape failed. Return a typed error so callers get the same
@@ -1778,6 +1806,31 @@ impl Client {
     // ==============================================================================
     // Cloud browser methods (implementations in cloud_browser.rs)
     // ==============================================================================
+
+    /// Send a scrape, once more to the https address its host redirects it to.
+    async fn send_scrape(
+        &self,
+        method: Method,
+        url: Url,
+        headers: Option<HeaderMap>,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, ScrapflyError> {
+        let send = |url| self.send_with_retry(method.clone(), url, headers.clone(), body.clone());
+        let resp = send(url.clone()).await?;
+        let https = resp
+            .headers()
+            .get(LOCATION)
+            .and_then(|location| location.to_str().ok())
+            .and_then(|location| {
+                let status = resp.status().as_u16();
+                https_upgrade(&method, body.is_some(), status, &url, location)
+            });
+        let Some(https) = https else {
+            return Ok(resp);
+        };
+        drop(resp);
+        send(https).await
+    }
 
     /// Fire a request through the retry loop.
     pub(crate) async fn send_with_retry(
@@ -3093,6 +3146,230 @@ mod redirect_tests {
             );
         }
         assert_eq!(requests.count(), 0, "requests to the redirect");
+    }
+
+    #[test]
+    fn https_upgrade_address() {
+        let asked = "http://api.web-scraping.dev/scrape?key=a&url=b";
+        let https = "https://api.web-scraping.dev/scrape?key=a&url=b";
+        let (get, head, post, delete) = (Method::GET, Method::HEAD, Method::POST, Method::DELETE);
+        for (name, method, body, status, asked, to, want) in [
+            ("308", &post, true, 308, asked, https, true),
+            ("307", &post, true, 307, asked, https, true),
+            ("get 301", &get, false, 301, asked, https, true),
+            ("head 302", &head, false, 302, asked, https, true),
+            ("get 303", &get, false, 303, asked, https, true),
+            ("get body 301", &get, true, 301, asked, https, false),
+            ("delete 301", &delete, false, 301, asked, https, false),
+            ("201", &get, false, 201, asked, https, false),
+            (
+                "standard ports",
+                &get,
+                false,
+                308,
+                "http://web-scraping.dev:80/",
+                "https://web-scraping.dev:443/",
+                true,
+            ),
+            ("same scheme", &get, false, 308, asked, asked, false),
+            ("https to http", &get, false, 308, https, asked, false),
+            ("https to https", &get, false, 308, https, https, false),
+            ("malformed", &get, false, 308, asked, "https://[bad", false),
+            (
+                "relative",
+                &get,
+                false,
+                308,
+                asked,
+                "/scrape?key=a&url=b",
+                false,
+            ),
+            (
+                "host",
+                &get,
+                false,
+                308,
+                asked,
+                "https://web-scraping.dev/scrape?key=a&url=b",
+                false,
+            ),
+            (
+                "path",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev/next?key=a&url=b",
+                false,
+            ),
+            (
+                "path escape",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev/scr%61pe?key=a&url=b",
+                false,
+            ),
+            (
+                "query",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev/scrape?key=a",
+                false,
+            ),
+            (
+                "query escape",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev/scrape?key=%61&url=b",
+                false,
+            ),
+            (
+                "fragment",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev/scrape?key=a&url=b#c",
+                false,
+            ),
+            (
+                "user",
+                &get,
+                false,
+                308,
+                asked,
+                "https://user@api.web-scraping.dev/scrape?key=a&url=b",
+                false,
+            ),
+            (
+                "password",
+                &get,
+                false,
+                308,
+                asked,
+                "https://:pass@api.web-scraping.dev/scrape?key=a&url=b",
+                false,
+            ),
+            (
+                "port",
+                &get,
+                false,
+                308,
+                asked,
+                "https://api.web-scraping.dev:8443/scrape?key=a&url=b",
+                false,
+            ),
+            (
+                "asked port",
+                &get,
+                false,
+                308,
+                "http://web-scraping.dev:8080/",
+                "https://web-scraping.dev/",
+                false,
+            ),
+            (
+                "port kept",
+                &get,
+                false,
+                308,
+                "http://web-scraping.dev:8080/",
+                "https://web-scraping.dev:8080/",
+                false,
+            ),
+        ] {
+            let asked = Url::parse(asked).unwrap();
+
+            let address = https_upgrade(method, body, status, &asked, to);
+
+            assert_eq!(address, want.then(|| Url::parse(to).unwrap()), "{name}");
+        }
+    }
+
+    /// An HTTP client that follows no redirect and sends every request to `proxy`.
+    fn proxied_http_client(proxy: &str) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .proxy(reqwest::Proxy::all(proxy).unwrap())
+            .build()
+            .unwrap()
+    }
+
+    /// The user of the host goes with the scrape to the https address, which the host answers without it.
+    #[test]
+    fn https_upgrade_user() {
+        let asked = Url::parse("http://user:pass@web-scraping.dev/scrape?key=a").unwrap();
+        let location = "https://web-scraping.dev/scrape?key=a";
+
+        let https = https_upgrade(&Method::GET, false, 308, &asked, location).unwrap();
+
+        assert_eq!(
+            https.as_str(),
+            "https://user:pass@web-scraping.dev/scrape?key=a"
+        );
+    }
+
+    /// A scrape goes once to the https address of its host, with its method and its headers. The proxy refuses each of the
+    /// three tries of the tunnel to it.
+    #[tokio::test]
+    async fn scrape_https_upgrade() {
+        for (method, body, proxified, status, sends) in [
+            (HttpMethod::Head, None, false, 308, 4),
+            (HttpMethod::Post, Some("a=b"), true, 308, 4),
+            (HttpMethod::Get, None, true, 301, 4),
+            (HttpMethod::Get, Some("a=b"), true, 301, 1),
+        ] {
+            let mut config = scrape_config(method);
+            config.proxified_response = proxified;
+            config.body = body.map(String::from);
+            let url = client("http://api.web-scraping.dev")
+                .build_url("/scrape", &config.to_query_pairs().unwrap())
+                .unwrap();
+            let https = url.as_str().replacen("http:", "https:", 1);
+            let status = format!("{status} Status");
+            let redirect = answer(&status, &format!("location: {https}\r\n"), "");
+            let (proxy, _) = serve(redirect).await;
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = sent.clone();
+            let client = Client::builder()
+                .api_key("INVENTED")
+                .host("http://api.web-scraping.dev")
+                .http_client(proxied_http_client(&proxy))
+                .on_request(Arc::new(
+                    move |method: &Method, url: &Url, headers: &HeaderMap| {
+                        let request = (method.clone(), url.to_string(), headers.clone());
+                        seen.lock().unwrap().push(request);
+                    },
+                ))
+                .build()
+                .unwrap();
+
+            let failed = if proxified {
+                client.scrape_proxified(&config).await.is_err()
+            } else {
+                client.scrape(&config).await.is_err()
+            };
+
+            assert_eq!(failed, sends > 1, "{method:?} {status}");
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), sends, "{method:?} {status}");
+            let (sent_method, sent_url, headers) = &sent[0];
+            assert_eq!(sent_method.as_str(), method.as_str());
+            assert_eq!(sent_url, url.as_str());
+            assert_eq!(headers.contains_key(ACCEPT), !proxified);
+            for again in &sent[1..] {
+                assert_eq!(
+                    again,
+                    &(sent_method.clone(), https.clone(), headers.clone())
+                );
+            }
+        }
     }
 
     #[tokio::test]
