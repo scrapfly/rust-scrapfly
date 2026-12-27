@@ -1399,11 +1399,7 @@ impl Client {
                 "CrawlContentsBatch expected multipart/related, got JSON".into(),
             ));
         }
-        parse_multipart_related(
-            std::str::from_utf8(&body_bytes).unwrap_or(""),
-            ct,
-            &format_strs,
-        )
+        parse_multipart_related(&String::from_utf8_lossy(&body_bytes), ct, &format_strs)
     }
 
     /// Search the indexes of one or more crawls and return one merged ranking.
@@ -3091,6 +3087,38 @@ mod timeout_tests {
         for (name, timeout, want) in rows {
             assert_eq!(timeout, want.map(Duration::from_secs), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn crawl_contents_batch_invalid_utf8() {
+        const BODY: &[u8] = b"--b1\r\nContent-Type: text/markdown\r\nContent-Location: https://web-scraping.dev/a\r\n\r\ncaf\xe9\r\n--b1\r\nContent-Type: text/markdown\r\nContent-Location: https://web-scraping.dev/b\r\n\r\ncaf\xc3\xa9\r\n--b1--\r\n";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: multipart/related; boundary=b1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            BODY.len()
+        );
+        let answer = [head.as_bytes(), BODY].concat();
+        let (host, _) = serve(Answer::Reply(Duration::ZERO, answer.into())).await;
+        let client = Client::builder()
+            .api_key("INVENTED")
+            .host(host)
+            .build()
+            .unwrap();
+        let urls = ["a", "b"].map(|page| format!("https://web-scraping.dev/{page}"));
+
+        let pages = client
+            .crawl_contents_batch(
+                "crawl-1",
+                &urls,
+                &[crate::enums::CrawlerContentFormat::Markdown],
+            )
+            .await
+            .unwrap();
+
+        let texts: Vec<&str> = pages
+            .values()
+            .map(|page| page["markdown"].as_str())
+            .collect();
+        assert_eq!(texts, ["caf\u{fffd}", "caf\u{e9}"]);
     }
 
     #[test]
