@@ -178,7 +178,7 @@ impl From<reqwest::Error> for ScrapflyError {
 
 /// Mask the API key in the URL a reqwest error prints: the key rides in the
 /// query of every request.
-fn without_key(err: reqwest::Error) -> reqwest::Error {
+pub(crate) fn without_key(err: reqwest::Error) -> reqwest::Error {
     let Some(url) = err.url() else {
         return err;
     };

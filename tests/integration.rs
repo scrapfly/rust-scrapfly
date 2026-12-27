@@ -221,6 +221,7 @@ fn build_client(creds: &Creds, seen: Arc<Mutex<Vec<String>>>) -> (Client, String
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .user_agent("Scrapfly-Rust-SDK")
+            .redirect(reqwest::redirect::Policy::none())
             .add_root_certificate(cert)
             .build()
             .expect("build reqwest client with extra root CA");

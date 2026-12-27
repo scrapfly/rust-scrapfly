@@ -18,7 +18,7 @@ use crate::config::extraction::ExtractionConfig;
 use crate::config::scrape::ScrapeConfig;
 use crate::config::screenshot::ScreenshotConfig;
 use crate::enums::HttpMethod;
-use crate::error::{from_response, parse_retry_after, ApiError, ScrapflyError};
+use crate::error::{from_response, parse_retry_after, without_key, ApiError, ScrapflyError};
 use crate::monitoring::{
     CloudBrowserMonitoringOptions, MonitoringDataFormat, MonitoringMetricsOptions,
     MonitoringTargetMetricsOptions,
@@ -133,7 +133,10 @@ impl ClientBuilder {
     /// Inject a pre-built `reqwest::Client`. Bypasses the timeout /
     /// TLS-verify options: its own timeout applies to every call but
     /// `crawls_prompt`, `crawls_prompt_answer` and `crawls_extract`, with their
-    /// single-crawl forms, which wait 180s.
+    /// single-crawl forms, which wait 180s. Build it with
+    /// `redirect(Policy::none())`: a scrape returns the redirect of the
+    /// scraped page, which is not to be followed. No other call follows a
+    /// redirect either then.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
         self
@@ -157,7 +160,9 @@ impl ClientBuilder {
             let timeout = self.timeout.unwrap_or(DEFAULT_TIMEOUT);
             let mut builder = reqwest::Client::builder()
                 .timeout(timeout)
-                .user_agent(SDK_USER_AGENT);
+                .user_agent(SDK_USER_AGENT)
+                .referer(false)
+                .redirect(redirect_policy());
             if self.danger_accept_invalid_certs {
                 builder = builder.danger_accept_invalid_certs(true);
             }
@@ -176,6 +181,21 @@ impl ClientBuilder {
             on_request: self.on_request,
         })
     }
+}
+
+/// A scrape returns the redirect of the scraped page; any other call follows a redirect as `reqwest` does.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let scrape = attempt
+            .previous()
+            .first()
+            .is_some_and(|url| url.path().ends_with("/scrape"));
+        if scrape {
+            attempt.stop()
+        } else {
+            reqwest::redirect::Policy::default().redirect(attempt)
+        }
+    })
 }
 
 impl Client {
@@ -572,21 +592,23 @@ impl Client {
             .send_with_retry(method, url, Some(headers), body.map(|b| b.into_bytes()))
             .await?;
         let (status, _h, body_bytes) = read_response(resp).await?;
-        if status != 200 {
+        let head = matches!(config.method, Some(HttpMethod::Head)) && body_bytes.is_empty();
+        // The API answers a HEAD scrape with the page's own status: a redirect is a result.
+        if status != 200 && !(head && (300..400).contains(&status)) {
             return Err(from_response(status, &body_bytes, 0, false));
         }
-        // HEAD has no body per HTTP spec, so the Scrapfly API returns a 200
-        // with an empty body — there's no JSON envelope to parse. Synthesize
-        // a minimal ScrapeResult so callers still get a typed response with
-        // status_code=200 and an empty content string. Matches Python SDK
+        // HEAD has no body per HTTP spec, so the Scrapfly API returns an
+        // empty body — there's no JSON envelope to parse. Synthesize a
+        // minimal ScrapeResult so callers still get a typed response with
+        // the status and an empty content string. Matches Python SDK
         // behavior, which tolerates an empty body_handler read on HEAD.
-        if matches!(config.method, Some(HttpMethod::Head)) && body_bytes.is_empty() {
+        if head {
             return Ok(ScrapeResult {
                 uuid: String::new(),
                 config: serde_json::Value::Null,
                 context: serde_json::Value::Null,
                 result: ResultData {
-                    status_code: 200,
+                    status_code: status,
                     success: true,
                     ..Default::default()
                 },
@@ -830,7 +852,9 @@ impl Client {
             .body(body_bytes)
             .send()
             .await
-            .map_err(|e| ScrapflyError::Config(format!("scrape_batch: send: {}", e)))?;
+            .map_err(|e| {
+                ScrapflyError::Config(format!("scrape_batch: send: {}", without_key(e)))
+            })?;
 
         let status = resp.status().as_u16();
 
@@ -2355,56 +2379,82 @@ mod batch_entry_tests {
 }
 
 #[cfg(test)]
-mod timeout_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+mod test_server {
+    use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// What the test server does with a request it read.
-    #[derive(Clone, Copy)]
-    enum Answer {
+    #[derive(Clone)]
+    pub(super) enum Answer {
         /// Nothing: the request hangs.
         Hold,
         /// It closes the connection without an answer.
         Close,
         /// It writes these bytes after this delay.
-        Reply(Duration, &'static [u8]),
+        Reply(Duration, Cow<'static, [u8]>),
     }
+
+    /// The head of the request of each connection, empty until it is read.
+    #[derive(Clone, Default)]
+    pub(super) struct Requests(Arc<Mutex<Vec<String>>>);
+
+    impl Requests {
+        pub(super) fn count(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+
+        pub(super) fn heads(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// Records every connection, then answers the request it reads.
+    pub(super) async fn serve(answer: Answer) -> (String, Requests) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Requests::default();
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (answer, seen) = (answer.clone(), seen.clone());
+                let index = seen.count();
+                seen.0.lock().unwrap().push(String::new());
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let read = sock.read(&mut buf).await.unwrap_or(0);
+                    seen.0.lock().unwrap()[index] =
+                        String::from_utf8_lossy(&buf[..read]).into_owned();
+                    match answer {
+                        Answer::Hold => tokio::time::sleep(Duration::from_secs(30)).await,
+                        Answer::Close => drop(sock),
+                        Answer::Reply(delay, bytes) => {
+                            tokio::time::sleep(delay).await;
+                            let _ = sock.write_all(&bytes).await;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}"), requests)
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::test_server::{serve, Answer};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     const BAD_GATEWAY: &[u8] =
         b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
     const BAD_REQUEST: &[u8] = b"HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
     const UNBLOCK_SESSION_LOST: &[u8] = b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: 103\r\nconnection: close\r\n\r\n{\"code\":\"ERR::BROWSER::UNBLOCK_SESSION_LOST\",\"message\":\"The browser session was lost\",\"retryable\":true}";
     const UNBLOCK_FAILED: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{\"code\":\"ERR::BROWSER::UNBLOCK_FAILED\",\"message\":\"The page could not be unblocked\",\"retryable\":true}";
-
-    /// Accepts every connection and counts it, then answers the request it reads.
-    async fn serve(answer: Answer) -> (String, Arc<AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                counter.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let _ = sock.read(&mut buf).await;
-                    match answer {
-                        Answer::Hold => tokio::time::sleep(Duration::from_secs(30)).await,
-                        Answer::Close => drop(sock),
-                        Answer::Reply(delay, bytes) => {
-                            tokio::time::sleep(delay).await;
-                            let _ = sock.write_all(bytes).await;
-                        }
-                    }
-                });
-            }
-        });
-        (format!("http://{addr}"), hits)
-    }
 
     fn client(host: &str, timeout: Duration) -> Client {
         Client::builder()
@@ -2427,7 +2477,7 @@ mod timeout_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_scrape_tried_again_waits_one_retry_delay_between_tries() {
-        let (served, _) = serve(Answer::Reply(Duration::ZERO, BAD_GATEWAY)).await;
+        let (served, _) = serve(Answer::Reply(Duration::ZERO, BAD_GATEWAY.into())).await;
         let refused = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             format!("http://{}", listener.local_addr().unwrap())
@@ -2524,7 +2574,7 @@ mod timeout_tests {
             ),
             (
                 "a server error",
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY.into()),
                 3,
                 false,
             ),
@@ -2537,7 +2587,7 @@ mod timeout_tests {
                 .await
                 .unwrap_err();
 
-            assert_eq!(hits.load(Ordering::SeqCst), sends, "{name}: sends");
+            assert_eq!(hits.count(), sends, "{name}: sends");
             assert_eq!(is_timeout(&err), timed_out, "{name}: {err}");
         }
     }
@@ -2569,7 +2619,7 @@ mod timeout_tests {
             }),
         ];
         for (failure, answer, says_why) in failures {
-            let (host, _) = serve(Answer::Reply(Duration::ZERO, answer)).await;
+            let (host, _) = serve(Answer::Reply(Duration::ZERO, answer.into())).await;
             let client = cloud_browser_client(host);
 
             let rows = [
@@ -2751,7 +2801,7 @@ mod timeout_tests {
         let failures = [
             (
                 "a bad gateway",
-                Answer::Reply(Duration::ZERO, BAD_GATEWAY),
+                Answer::Reply(Duration::ZERO, BAD_GATEWAY.into()),
                 Some((502, "")),
             ),
             ("a connection closed", Answer::Close, None),
@@ -2784,6 +2834,7 @@ mod timeout_tests {
             .into_iter()
             .flat_map(|(call_name, call, sends)| {
                 failures
+                    .clone()
                     .into_iter()
                     .map(move |(answer_name, answer, expected)| {
                         (
@@ -2799,14 +2850,14 @@ mod timeout_tests {
                 (
                     "an unblock, a session lost".to_string(),
                     Unblock,
-                    Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST),
+                    Answer::Reply(Duration::ZERO, UNBLOCK_SESSION_LOST.into()),
                     1,
                     Some((500, "ERR::BROWSER::UNBLOCK_SESSION_LOST")),
                 ),
                 (
                     "an unblock that failed".to_string(),
                     Unblock,
-                    Answer::Reply(Duration::ZERO, UNBLOCK_FAILED),
+                    Answer::Reply(Duration::ZERO, UNBLOCK_FAILED.into()),
                     1,
                     Some((503, "ERR::BROWSER::UNBLOCK_FAILED")),
                 ),
@@ -2837,7 +2888,7 @@ mod timeout_tests {
 
             let err = call.error(&client).await;
 
-            assert_eq!(hits.load(Ordering::SeqCst), sends, "{name}: sends");
+            assert_eq!(hits.count(), sends, "{name}: sends");
             assert_eq!(hooked.load(Ordering::SeqCst), sends, "{name}: on_request");
             match (expected, &err) {
                 (Some(want), ScrapflyError::ApiServer(e)) => {
@@ -2851,7 +2902,7 @@ mod timeout_tests {
 
     #[tokio::test]
     async fn each_call_waits_for_the_timeout_of_its_api() {
-        let (host, _) = serve(Answer::Reply(Duration::from_secs(1), BAD_REQUEST)).await;
+        let (host, _) = serve(Answer::Reply(Duration::from_secs(1), BAD_REQUEST.into())).await;
         let short = client(&host, Duration::from_millis(200));
         let injected = Client::builder()
             .api_key("key")
@@ -2975,5 +3026,106 @@ mod timeout_tests {
             Some("h1: Products")
         );
         assert!(!fallback_page.contains_key("text"));
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::test_server::{serve, Answer, Requests};
+    use super::*;
+
+    fn answer(status: &str, headers: &str, body: &str) -> Answer {
+        let answer = format!(
+            "HTTP/1.1 {status}\r\n{headers}content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        Answer::Reply(Duration::ZERO, answer.into_bytes().into())
+    }
+
+    fn client(host: &str) -> Client {
+        Client::builder()
+            .api_key("INVENTED")
+            .host(host)
+            .build()
+            .unwrap()
+    }
+
+    fn scrape_config(method: HttpMethod) -> ScrapeConfig {
+        ScrapeConfig::builder("https://web-scraping.dev/")
+            .method(method)
+            .build()
+            .unwrap()
+    }
+
+    /// An API that answers 302 to a second server, on another host name: its host, that server's address and what it received.
+    async fn redirecting() -> (String, String, Requests) {
+        let (site, requests) = serve(answer("200 OK", "", "{}")).await;
+        let location = format!("{}/next", site.replace("127.0.0.1", "localhost"));
+        let redirect = answer("302 Found", &format!("location: {location}\r\n"), "");
+        (serve(redirect).await.0, location, requests)
+    }
+
+    #[tokio::test]
+    async fn scrape_redirect() {
+        let (host, location, requests) = redirecting().await;
+
+        for prefix in ["", "/gateway"] {
+            let client = client(&format!("{host}{prefix}"));
+            let head = client
+                .scrape(&scrape_config(HttpMethod::Head))
+                .await
+                .unwrap();
+            let proxified = client
+                .scrape_proxified(&scrape_config(HttpMethod::Get))
+                .await
+                .unwrap();
+            let get = client
+                .scrape(&scrape_config(HttpMethod::Get))
+                .await
+                .unwrap_err();
+
+            assert_eq!(head.result.status_code, 302);
+            assert_eq!(proxified.status().as_u16(), 302);
+            assert_eq!(proxified.headers()["location"], location);
+            assert!(
+                matches!(&get, ScrapflyError::UnhandledApiResponse(e) if e.http_status == 302),
+                "{get:?}"
+            );
+        }
+        assert_eq!(requests.count(), 0, "requests to the redirect");
+    }
+
+    #[tokio::test]
+    async fn followed_redirect_referer() {
+        let (host, _, requests) = redirecting().await;
+
+        // Its answer is no account: the request to the redirect is what counts.
+        let _ = client(&host).account().await;
+
+        let heads = requests.heads();
+        assert_eq!(heads.len(), 1);
+        assert!(
+            !heads[0].to_ascii_lowercase().contains("referer"),
+            "{}",
+            heads[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn redirect_limit() {
+        let (host, requests) = serve(answer("302 Found", "location: /again\r\n", "")).await;
+
+        let err = client(&host).account().await.unwrap_err();
+
+        assert!(
+            matches!(&err, ScrapflyError::Transport(e) if e.is_redirect()),
+            "{err:?}"
+        );
+        // 10 redirects: older reqwest versions count the first request too.
+        assert!(
+            (10..=11).contains(&requests.count()),
+            "{} requests",
+            requests.count()
+        );
     }
 }

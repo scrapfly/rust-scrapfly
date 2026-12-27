@@ -3000,15 +3000,21 @@ async fn a_transport_error_does_not_print_the_key() {
         .build()
         .expect("client");
 
-    let err = client
-        .account()
-        .await
-        .expect_err("nothing listens on port 1");
-    let shown = format!("{err} {err:?}");
+    let config = ScrapeConfig::builder("https://web-scraping.dev/")
+        .correlation_id("a")
+        .build()
+        .expect("config");
+    let account = client.account().await.err();
+    let batch = client.scrape_batch(&[config]).await.err();
 
-    assert!(matches!(err, ScrapflyError::Transport(_)), "{shown}");
-    assert!(!shown.contains("0123456789abcdef"), "{shown}");
-    assert!(shown.contains("key=REDACTED"), "{shown}");
+    assert!(matches!(account, Some(ScrapflyError::Transport(_))));
+    assert!(matches!(batch, Some(ScrapflyError::Config(_))));
+    for err in [account, batch] {
+        let err = err.expect("nothing listens on port 1");
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("0123456789abcdef"), "{shown}");
+        assert!(shown.contains("key=REDACTED"), "{shown}");
+    }
 }
 
 #[tokio::test]

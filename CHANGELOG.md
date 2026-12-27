@@ -8,6 +8,9 @@
 
 ### Fixed
 
+- `scrape()` and `scrape_proxified()` return the redirect of a scraped page instead of following it: a `HEAD` scrape has
+  the page's 3xx in `result.status_code`, a proxified one its 3xx and `Location`. Build a client given to `http_client()`
+  with `redirect(Policy::none())` for the same.
 - `extract()` of a config with a webhook returns `Ok`, with the job in `job_uuid()` and the API's answer in `data`: the
   extracted data goes to the webhook. The API's 201 was returned as an error although the extraction was queued.
 
