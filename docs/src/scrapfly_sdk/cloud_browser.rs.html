@@ -1344,7 +1344,7 @@
 <a href=#1344 id=1344 data-nosnippet>1344</a>        <span class="self">Self</span>::cloud_browser_answer(resp).<span class="kw">await
 <a href=#1345 id=1345 data-nosnippet>1345</a>    </span>}
 <a href=#1346 id=1346 data-nosnippet>1346</a>
-<a href=#1347 id=1347 data-nosnippet>1347</a>    <span class="doccomment">/// The Cloud Browser REST URL of `segments`, each one percent-encoded, with the key in the query.
+<a href=#1347 id=1347 data-nosnippet>1347</a>    <span class="doccomment">/// The Cloud Browser REST URL of `segments`, each one percent-encoded, with the key in its query when no header holds it.
 <a href=#1348 id=1348 data-nosnippet>1348</a>    </span><span class="kw">fn </span>cloud_browser_rest_url(<span class="kw-2">&amp;</span><span class="self">self</span>, segments: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>str]) -&gt; <span class="prelude-ty">Result</span>&lt;Url, ScrapflyError&gt; {
 <a href=#1349 id=1349 data-nosnippet>1349</a>        <span class="self">self</span>.path_url(<span class="kw-2">&amp;</span>rest_base(<span class="self">self</span>.cloud_browser_host()), segments, <span class="kw-2">&amp;</span>[])
 <a href=#1350 id=1350 data-nosnippet>1350</a>    }

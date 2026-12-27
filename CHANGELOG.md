@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0 (2026-12-27)
 
 ### Changed
 
@@ -13,7 +13,8 @@
 
 - `scrape()` with the method `HEAD`: `result.response_headers`, `result.status`, `result.format`, `result.log_url` and
   `uuid` are set, they were empty. A page that answers a 2xx other than 200 is a result, a header the page repeats has
-  all its values, joined with `, `, and a scrape with a webhook has the status `QUEUED` until it runs.
+  all its values, joined with `, `, and a scrape with a webhook has the status `QUEUED`, `success`
+  false and the status code 0 until it runs.
 - `crawl_contents_batch()` and `Crawl::read_batch()` return every page of a batch when one is not valid UTF-8: its invalid
   bytes are replaced with `U+FFFD`. They returned no page, without an error.
 

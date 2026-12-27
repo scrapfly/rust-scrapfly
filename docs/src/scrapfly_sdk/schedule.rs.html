@@ -329,7 +329,7 @@
 <a href=#329 id=329 data-nosnippet>329</a>
 <a href=#330 id=330 data-nosnippet>330</a>    <span class="comment">// ---- internals ------------------------------------------------------
 <a href=#331 id=331 data-nosnippet>331</a>
-<a href=#332 id=332 data-nosnippet>332</a>    </span><span class="doccomment">/// The URL of the schedule `id` then `tail` under the API host, with the key in its query.
+<a href=#332 id=332 data-nosnippet>332</a>    </span><span class="doccomment">/// The URL of the schedule `id` then `tail` under the API host, with the key in its query when no header holds it.
 <a href=#333 id=333 data-nosnippet>333</a>    </span><span class="kw">fn </span>schedule_url(<span class="kw-2">&amp;</span><span class="self">self</span>, id: <span class="kw-2">&amp;</span>str, tail: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>str]) -&gt; <span class="prelude-ty">Result</span>&lt;Url, ScrapflyError&gt; {
 <a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">let </span><span class="kw-2">mut </span>segments = <span class="macro">vec!</span>[<span class="string">"schedules"</span>, <span class="self">Self</span>::path_id(<span class="string">"schedule id"</span>, id)<span class="question-mark">?</span>];
 <a href=#335 id=335 data-nosnippet>335</a>        segments.extend_from_slice(tail);

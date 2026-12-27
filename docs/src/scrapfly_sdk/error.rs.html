@@ -50,7 +50,7 @@
 <a href=#50 id=50 data-nosnippet>50</a></span><span class="attr">#[derive(Debug, Error)]
 <a href=#51 id=51 data-nosnippet>51</a></span><span class="kw">pub enum </span>ScrapflyError {
 <a href=#52 id=52 data-nosnippet>52</a>    <span class="doccomment">/// Transport-level failure (connect, TLS, timeout …). The request URL it
-<a href=#53 id=53 data-nosnippet>53</a>    /// prints carries `key=REDACTED` in place of the API key.
+<a href=#53 id=53 data-nosnippet>53</a>    /// prints carries `key=REDACTED` in place of an API key in its query.
 <a href=#54 id=54 data-nosnippet>54</a>    </span><span class="attr">#[error(<span class="string">"transport: {0}"</span>)]
 <a href=#55 id=55 data-nosnippet>55</a>    </span>Transport(<span class="attr">#[source] </span>reqwest::Error),
 <a href=#56 id=56 data-nosnippet>56</a>    <span class="doccomment">/// JSON (de)serialization failure.
@@ -176,8 +176,8 @@
 <a href=#176 id=176 data-nosnippet>176</a>    }
 <a href=#177 id=177 data-nosnippet>177</a>}
 <a href=#178 id=178 data-nosnippet>178</a>
-<a href=#179 id=179 data-nosnippet>179</a><span class="doccomment">/// Mask the API key in the URL a reqwest error prints: the key rides in the
-<a href=#180 id=180 data-nosnippet>180</a>/// query of every request.
+<a href=#179 id=179 data-nosnippet>179</a><span class="doccomment">/// Mask the API key in the URL a reqwest error prints: a request that has it in
+<a href=#180 id=180 data-nosnippet>180</a>/// no header has it in its query.
 <a href=#181 id=181 data-nosnippet>181</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>without_key(err: reqwest::Error) -&gt; reqwest::Error {
 <a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(url) = err.url() <span class="kw">else </span>{
 <a href=#183 id=183 data-nosnippet>183</a>        <span class="kw">return </span>err;
@@ -291,7 +291,7 @@
 <a href=#291 id=291 data-nosnippet>291</a>
 <a href=#292 id=292 data-nosnippet>292</a>    <span class="comment">// HTTP-status-based hint + early dispatch.
 <a href=#293 id=293 data-nosnippet>293</a>    </span><span class="kw">match </span>status {
-<a href=#294 id=294 data-nosnippet>294</a>        <span class="number">401 </span>=&gt; err.hint = <span class="string">"Provide a valid API key via ?key=... or Bearer token."</span>.into(),
+<a href=#294 id=294 data-nosnippet>294</a>        <span class="number">401 </span>=&gt; err.hint = <span class="string">"Provide a valid API key."</span>.into(),
 <a href=#295 id=295 data-nosnippet>295</a>        <span class="number">429 </span>=&gt; {
 <a href=#296 id=296 data-nosnippet>296</a>            err.hint =
 <a href=#297 id=297 data-nosnippet>297</a>                <span class="string">"Back off and retry after the indicated delay, or reduce concurrency/scope."</span>.into();
