@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+The next release is a major version, because of the breaking changes below.
+
+### Breaking changes
+
+- `DownloadError::Base64` holds the `DecodeError` of `base64` 0.23, it held the one of 0.22. Code that names
+  `base64::DecodeError` is touched, to match the error or to convert it into a `DownloadError`, and so is code that
+  reads its printed text: the one of an invalid last symbol changed.
+  Migration: depend on `base64` 0.23. A match on `InvalidLastSymbol(offset, symbol)` becomes
+  `InvalidLastSymbol { offset, symbol, .. }`.
+
 ## 2.4.0 (2026-12-27)
 
 ### Added
