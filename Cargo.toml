@@ -2,7 +2,7 @@
 name = "scrapfly-sdk"
 version = "2.4.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.85"
 description = "Async Rust client for the Scrapfly web scraping, screenshot, extraction and crawler APIs"
 license = "BSD-2-Clause"
 repository = "https://github.com/scrapfly/rust-scrapfly"
@@ -25,7 +25,7 @@ base64 = "0.23"
 url = "2.2"
 futures-util = "0.3.31"
 bytes = "1"
-sha2 = "0.10.1"
+sha2 = "0.11"
 hex = "0.4"
 # CloudBrowserDownloads over a chromiumoxide Page (feature "chromiumoxide").
 chromiumoxide = { version = "0.7", optional = true, default-features = false, features = ["tokio-runtime"] }

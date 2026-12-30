@@ -11,6 +11,9 @@ The next release is a major version, because of the breaking changes below.
   reads its printed text: the one of an invalid last symbol changed.
   Migration: depend on `base64` 0.23. A match on `InvalidLastSymbol(offset, symbol)` becomes
   `InvalidLastSymbol { offset, symbol, .. }`.
+- Rust 1.85 or newer is required (`rust-version`), for `sha2` 0.11.
+  Migration: upgrade Rust to 1.85 or newer. Below Rust 1.88, also set `rust-version` and `resolver = "3"` in your
+  `Cargo.toml`, for cargo to choose the releases that your Rust builds.
 
 ## 2.4.0 (2026-12-27)
 
