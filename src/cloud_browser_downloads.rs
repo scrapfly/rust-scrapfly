@@ -63,7 +63,8 @@ where
 /// Sends through a chromiumoxide [`Page`](chromiumoxide::Page), on that page's session.
 ///
 /// chromiumoxide's `tokio-runtime` feature carries no TLS: to reach the `wss://` Cloud Browser,
-/// also depend on `async-tungstenite` with one of its tokio TLS features.
+/// also depend on `async-tungstenite` 0.32, the version chromiumoxide 0.8 uses, with one of its tokio
+/// TLS features.
 #[cfg(feature = "chromiumoxide")]
 pub struct ChromiumoxideCdp {
     page: chromiumoxide::Page,

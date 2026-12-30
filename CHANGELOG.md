@@ -14,6 +14,12 @@ The next release is a major version, because of the breaking changes below.
 - Rust 1.85 or newer is required (`rust-version`), for `sha2` 0.11.
   Migration: upgrade Rust to 1.85 or newer. Below Rust 1.88, also set `rust-version` and `resolver = "3"` in your
   `Cargo.toml`, for cargo to choose the releases that your Rust builds.
+- With the optional feature `chromiumoxide`, `ChromiumoxideCdp::new` takes the `Page` of `chromiumoxide` 0.8, it took the
+  one of 0.7.
+  Migration: depend on `chromiumoxide` 0.8, and on `async-tungstenite` 0.32 where you depend on it for the TLS of
+  `wss://`: with 0.27 the program builds and the connection fails.
+- The lowest `bytes` allowed is 1.9, with or without the feature `chromiumoxide`.
+  Migration: if you pin it lower, raise the pin.
 
 ## 2.4.0 (2026-12-27)
 

@@ -24,11 +24,11 @@ thiserror = "2.0.18"
 base64 = "0.23"
 url = "2.2"
 futures-util = "0.3.31"
-bytes = "1"
+bytes = "1.9"
 sha2 = "0.11"
 hex = "0.4"
 # CloudBrowserDownloads over a chromiumoxide Page (feature "chromiumoxide").
-chromiumoxide = { version = "0.7", optional = true, default-features = false, features = ["tokio-runtime"] }
+chromiumoxide = { version = "0.8", optional = true, default-features = false, features = ["tokio-runtime"] }
 
 [dev-dependencies]
 tokio = { version = "1.24.2", features = ["full", "test-util"] }
