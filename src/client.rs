@@ -139,8 +139,10 @@ impl ClientBuilder {
     /// `redirect(Policy::none())`: a scrape returns the redirect of the
     /// scraped page, which is not to be followed, and follows by itself its
     /// host's own, from http to https. No other call follows a
-    /// redirect either then. The API key goes in the query of its requests, not
-    /// in their `Authorization` header.
+    /// redirect either then. With a client that follows redirects, a charged
+    /// call can be sent again when the address it was redirected to refuses the
+    /// connection. The API key goes in the query of its requests, not in their
+    /// `Authorization` header.
     pub fn http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = Some(client);
         self
@@ -187,9 +189,16 @@ impl ClientBuilder {
     }
 }
 
+tokio::task_local! {
+    /// Whether the request under way was answered with a redirect: it was sent, even if the next connection fails.
+    static REDIRECTED: std::cell::Cell<bool>;
+}
+
 /// A scrape returns the redirect of the scraped page; any other call follows a redirect as `reqwest` does.
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
+        // Set for `retry` alone: a request sent outside of it has no such value.
+        let _ = REDIRECTED.try_with(|redirected| redirected.set(true));
         let scrape = attempt
             .previous()
             .first()
@@ -1959,7 +1968,12 @@ impl Client {
             if let Some(b) = &body {
                 req = req.body(b.clone());
             }
-            match req.send().await {
+            let send = async {
+                let answer = req.send().await;
+                (answer, REDIRECTED.with(std::cell::Cell::get))
+            };
+            let (answer, redirected) = REDIRECTED.scope(std::cell::Cell::new(false), send).await;
+            match answer {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     if repeatable && (500..600).contains(&status) && attempt + 1 < DEFAULT_RETRIES {
@@ -1974,8 +1988,10 @@ impl Client {
                     return Ok(resp);
                 }
                 Err(e) => {
+                    let connected = !e.is_connect();
+                    let sent = connected || redirected;
                     // A timeout after the connection was made is returned at once, without a retry.
-                    if !e.is_connect() && (e.is_timeout() || !repeatable) {
+                    if (sent && !repeatable) || (connected && e.is_timeout()) {
                         return Err(ScrapflyError::from(e));
                     }
                     last_err = Some(ScrapflyError::from(e));
@@ -2670,6 +2686,31 @@ mod timeout_tests {
         );
         assert_eq!(tries.load(Ordering::SeqCst), 3);
         drop(queued);
+    }
+
+    /// A charged call whose followed redirect leads to a refused connection was sent: it is not sent again. A read is.
+    #[tokio::test]
+    async fn redirect_to_refused_connection() {
+        let refused = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let redirect = format!("HTTP/1.1 307 Temporary Redirect\r\nlocation: http://{refused}/next\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let mut sends = Vec::new();
+
+        for call in [
+            ReplayCall::Screenshot,
+            ReplayCall::Extract,
+            ReplayCall::CrawlsSearch,
+            ReplayCall::SessionRead,
+        ] {
+            let answer = Answer::Reply(Duration::ZERO, redirect.clone().into_bytes().into());
+            let (host, requests) = serve(answer).await;
+            call.error(&client(&host, Duration::from_secs(30))).await;
+            sends.push(requests.count());
+        }
+
+        assert_eq!(sends, [1, 1, 1, DEFAULT_RETRIES]);
     }
 
     /// A request that timed out after the connection was made is sent once, a read too.
