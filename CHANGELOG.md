@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-The next release is a major version, because of the breaking changes below.
+## 3.0.0 (2027-01-01)
 
 ### Breaking changes
 
@@ -20,12 +18,10 @@ The next release is a major version, because of the breaking changes below.
   `wss://`: with 0.27 the program builds and the connection fails.
 - The lowest `bytes` allowed is 1.9, with or without the feature `chromiumoxide`.
   Migration: if you pin it lower, raise the pin.
-
-### Changed
-
 - `scrape()`, `scrape_proxified()`, `screenshot()`, `extract()` and `crawls_search()` are sent again only when the
   connection was never made. They were sent up to 3 times after a 5xx answer or a dropped connection too, so one call
   could be charged twice. The first 5xx or dropped connection is now returned to the caller.
+  Migration: match the error of a 5xx or of a dropped connection, and send the call again where a second one does no harm.
 
 ## 2.4.0 (2026-12-27)
 
